@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Resultados de cada corrida (Excel, CSV) -- no se versionan
+salidas/*
+!salidas/.gitkeep
+*.xlsx
+*.xls
+*.csv
+
+# Copias sueltas: la historia ahora vive en Git
+*copia*
+*_old*
+*backup*
+
+# Credenciales locales
+.env
+
+# Sistema / editor
+.DS_Store
+Thumbs.db
+.vscode/settings.json

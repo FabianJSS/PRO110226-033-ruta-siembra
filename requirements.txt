@@ -1,0 +1,7 @@
+pandas
+numpy
+SQLAlchemy
+pyodbc
+PuLP
+openpyxl
+nbstripout
