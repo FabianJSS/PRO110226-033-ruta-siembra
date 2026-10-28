@@ -1,5 +1,21 @@
 # Historial de versiones
 
+## v2 — 2026-10-28 (entrega CALAFATE)
+- Notebook organizado por fases: 0 Parámetros, 1 Extracción, 2 Transformación,
+  3 Validaciones, 4 Motor, 5 Resultados.
+- Fuente de los procedimientos SM_RTS: PRODUCCIONS/Siembras (`SERVIDOR_SM_RTS`, sección 0).
+- Orden de invernaderos: solo el sector de las camas de la finca (CALAFATE: PRODUCCION
+  CICLICOS) y detalles activos. Los invernaderos sin orden no se tienen en cuenta.
+- Parámetros (Ciclo Total, Densidad) resueltos con el ID de producción, por semana de siembra e
+  invernadero. Nueva validación 3.2 y hoja `Validacion_Parametros`. La corrida se detiene (3.4)
+  si alguna siembra no tiene parámetros de producción.
+- Frentes: reparto semanal por frente (`CAMAS_SEMANA_POR_FRENTE`, CALAFATE A 155 / B 85),
+  sin saltos ni retrocesos, y mínimo 25% de camas libres para abrir el siguiente invernadero.
+- `scripts/correr_fincas.py`: corre una o varias fincas y deja el Excel en `salidas/` sin
+  escribir en ml_models. `scripts/validar_fuentes.py`: compara PRODUCCIONS vs PRUEBASF2.
+- Validado con CALAFATE: 85/85 siembras, déficit 0
+  (`RutaSiembra_CALAFATE_POMPON_2026-10-28_1342.xlsx`).
+
 ## v1 — 2026-10-26 (versión inicial en Git)
 - Primera versión versionada del motor de ruta de siembra.
 - Parámetros actuales: FINCA = CAMPO VERDE, PRODUCTO = POMPON, 24 semanas,
