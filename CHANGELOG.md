@@ -1,5 +1,14 @@
 # Historial de versiones
 
+## v3 — 2026-10-30 (entrega CAMPO VERDE)
+- Sin cambios de código respecto a v2: la salida de CAMPO VERDE se generó con la misma versión.
+- Validado con CAMPO VERDE: 686/686 siembras (92 variedades), 16.005.143 plantas, déficit 0,
+  0 violaciones de capacidad (`RutaSiembra_CAMPOVERDE_POMPON_2026-10-28_1346.xlsx`).
+- Frente A desde PRODUCCIONS (30 invernaderos); los invernaderos 32, 33 y 34 no tienen orden y
+  no se tienen en cuenta.
+- Parámetros: 854 combinaciones variedad × semana × invernadero usan el valor de la misma semana
+  en otros invernaderos de la finca. Días Luz sigue sintético (sin fuente real).
+
 ## v2 — 2026-10-28 (entrega CALAFATE)
 - Notebook organizado por fases: 0 Parámetros, 1 Extracción, 2 Transformación,
   3 Validaciones, 4 Motor, 5 Resultados.
