@@ -2,6 +2,6 @@ pandas
 numpy
 SQLAlchemy
 pyodbc
-PuLP
+PuLP>=2.7,<3   # PuLP 4 ya no trae PULP_CBC_CMD (el solver que usa el motor)
 openpyxl
 nbstripout

@@ -1,65 +1,46 @@
 # PRO110226-033 — Ruta de siembra (Rule Engine + MILP)
 
-Motor de asignación de siembras programadas a camas, por semana y grupo de DiasLuz,
-con optimización lineal entera mixta (PuLP). Producto POMPON, horizonte de 24 semanas.
+Motor de asignación de siembras programadas a camas, por finca-sector, semana y grupo de Días Luz,
+con optimización lineal (PuLP). Producto POMPON.
 
 ## Estructura
 
 ```
-notebooks/PRO110226-033_PoC.ipynb   notebook principal
-scripts/correr_fincas.py            corre una o varias fincas y junta todo en un Excel
+notebooks/PRO110226-033_PoC.ipynb   notebook principal: parámetros, SQL y los 7 pasos en orden
+src/ruta_siembra/
+    parametros.py                   parámetros de la corrida (valores por defecto)
+    transformaciones.py             paso 3: filtros, crosswalk, reglas, orillera, horizonte, parámetros
+    validaciones.py                 paso 4: errores que detienen la corrida y avisos
+    motor.py                        paso 5: cola de prioridad, frentes y MILP
+    resultados.py                   paso 6: reasignación, estado semanal, cumplimiento, Excel
+    salida_sql.py                   paso 7: tablas ml_models.SiembraEjecucionModelo / Detalle
+scripts/validar_fuentes.py          compara las fuentes SM_RTS entre PRODUCCIONS y PRUEBASF2
+tests/prueba_sintetica.py           prueba de punta a punta con datos inventados (sin base de datos)
 salidas/                            Excel de cada corrida (no se versiona)
-requirements.txt                    librerías de Python
 ```
 
 ## Cómo correrlo
 
-1. Crear entorno e instalar dependencias:
-   ```bash
-   python -m venv .venv
-   .venv\Scripts\activate        # Windows
-   pip install -r requirements.txt
-   ```
-2. Necesita **ODBC Driver 17 for SQL Server** y acceso con autenticación de Windows
-   (trusted_connection) a PRODUCCION06 y PRODUCCIONS. En PRODUCCIONS/Siembras el usuario necesita
-   permiso **EXECUTE** sobre los procedimientos del esquema `SM_RTS`. El servidor de esos
-   procedimientos se cambia en la sección 0 (`SERVIDOR_SM_RTS` / `BASE_SM_RTS`).
-3. Ajustar los parámetros de la sección 0 (`FINCA`, `PRODUCTO`, `HORIZONTE_SEMANAS`,
-   `TIMELIMIT_POR_GRUPO`, banderas `INCLUIR_R10` / `INCLUIR_R9_FRENTE`).
-4. Ejecutar todas las celdas.
+1. Instalar dependencias: `pip install -r requirements.txt`
+2. Necesita **ODBC Driver 17 for SQL Server** y acceso con autenticación de Windows a
+   PRODUCCIONS, PRUEBASF2 y PRODUCCION06.
+3. En la celda **1. Parámetros** del notebook, ajustar `FINCAS` (Finca + Sector) y las banderas.
+4. Ejecutar todas las celdas. Si una validación falla, la corrida se detiene y deja
+   `salidas/Validacion_<fecha>.xlsx` con lo que falta cargar.
+5. Para escribir en el servidor, poner `ESCRIBIR_EN_SERVIDOR = True` (reemplaza todo el contenido de
+   las tablas `ml_models` con las fincas de la corrida).
 
-   O, para generar solo el Excel sin escribir en `ml_models`:
-   ```bash
-   python scripts/correr_fincas.py                  # CAMPO VERDE
-   python scripts/correr_fincas.py CALAFATE "CAMPO VERDE"
-   ```
-   El Excel y el notebook ejecutado quedan en `salidas/`.
-
-## Fases del notebook
-
-| Fase | Qué hace |
-|---|---|
-| 0. Parámetros | Finca, producto, horizonte, servidor de los SP y banderas |
-| 1. Extracción | Todos los llamados a las fuentes, en crudo |
-| 2. Transformación | Filtros, crosswalk PROYECCIÓN → PRODUCCIÓN, reglas, orillera, horizonte y parámetros por siembra × semana × invernadero |
-| 3. Validaciones | Alistamiento (bloquea), cobertura de Ciclo Total / Densidad / Días Luz y orden de invernaderos (avisan) |
-| 4. Motor | Cola de prioridad y asignación MILP por frente |
-| 5. Resultados | Reasignación por variedad, estado semanal, Excel, escritura en `ml_models`, cumplimiento |
-
-> ⚠️ La sección 5.6 **borra y reescribe** `ml_models.SiembraEjecucionModelo` y
-> `SiembraEjecucionModeloDetalle`. Revisar antes de correr todo el notebook.
+Después de cambiar algo en `src/`, correr `python tests/prueba_sintetica.py` para revisar que el
+proceso sigue funcionando.
 
 ## Supuestos pendientes de validar con negocio
 
-- `RequiereLuz` asumido = True para todas las variedades.
-- `CiclosConsecutivos` / `CiclosDescanso` = 3 / 2 (placeholder).
-- Ciclo Total de EINSTEIN copiado de BALSAS (placeholder).
-- Orillera y DiasLuz sintéticos (ver tabla de supuestos en el notebook).
+- Días Luz sintético (15–19, fijo por variedad).
+- `RequiereLuz` = True para todas las variedades.
+- `CiclosConsecutivos` / `CiclosDescanso` = 3 / 2.
 
 ## Versionamiento
 
-- Las salidas de las celdas se limpian solas antes de cada commit (`nbstripout`),
-  así los cambios muestran solo código.
-- No guardar copias tipo `v3 - copia`: hacer commit con un mensaje que diga qué cambió.
-- Para una prueba grande, crear una rama: `git checkout -b prueba-campo-verde`.
+- Las salidas de las celdas se limpian solas antes de cada commit (`nbstripout`).
+- Un commit por cambio, con un mensaje que diga qué cambió; versiones importantes con `git tag`.
 - Ver `CHANGELOG.md` para el historial.
