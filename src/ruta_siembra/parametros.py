@@ -30,10 +30,15 @@ class Parametros:
     porc_min_camas_libres_para_abrir: float = 0.25
     orden_lookback: int = 0                # posiciones que el frente puede regresar (0 = nunca)
 
-    # Reglas basicas sinteticas (PLACEHOLDER hasta tener fuente real)
+    # Dias Luz: de donde sale el valor por variedad.
+    #   'sintetico'  -> aleatorio entre dias_luz_min y dias_luz_max, fijo por variedad (semilla). PLACEHOLDER.
+    #   'parametros' -> parametro dinamico 'Dias Luz' de pa_ConsultaParametroDinamicoModeloRutaSiembra.
+    fuente_dias_luz: str = 'sintetico'
     semilla: int = 42
     dias_luz_min: int = 15
     dias_luz_max: int = 19
+
+    # Reglas basicas sinteticas (PLACEHOLDER hasta tener fuente real)
     ciclos_consecutivos: int = 3
     ciclos_descanso: int = 2
     variedades_no_orillera: tuple = ('SOLEADO',)

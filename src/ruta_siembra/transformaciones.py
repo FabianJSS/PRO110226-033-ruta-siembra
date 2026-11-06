@@ -10,9 +10,20 @@ from datetime import date, timedelta
 import numpy as np
 import pandas as pd
 
+SECTOR_PROGRAMADAS = 'PROYECCION'  # sector en el que InfoSiembras trae las siembras PROGRAMADA
 PARAMETROS_REQUERIDOS = {'Ciclo Total': 'CicloTotal', 'Densidad': 'Densidad'}
-FUENTE_DIAS_LUZ = 'Sintetico (sin fuente real)'
+PARAMETRO_DIAS_LUZ = {'Dias Luz': 'DiasLuz'}   # solo con Parametros.fuente_dias_luz = 'parametros'
+FUENTES_DIAS_LUZ = ('sintetico', 'parametros')
+FUENTE_DIAS_LUZ_SINTETICO = 'Sintetico (sin fuente real)'
 
+
+def parametros_requeridos(p):
+    """Parametros dinamicos que se resuelven por variedad x semana x invernadero segun la corrida."""
+    if p.fuente_dias_luz not in FUENTES_DIAS_LUZ:
+        raise ValueError(f"fuente_dias_luz debe ser uno de {FUENTES_DIAS_LUZ}, no {p.fuente_dias_luz!r}")
+    if p.fuente_dias_luz == 'parametros':
+        return {**PARAMETROS_REQUERIDOS, **PARAMETRO_DIAS_LUZ}
+    return dict(PARAMETROS_REQUERIDOS)
 
 # ----------------------------------------------------------------------------------------------
 # Utilidades de semanas y camas
@@ -143,9 +154,6 @@ def _reglas_basicas(crosswalk, camas, p):
     reglas['Luz'] = 1  # PLACEHOLDER
     no_orillera = {v.upper() for v in p.variedades_no_orillera}
     reglas['NoOrillera'] = reglas['nombreUnico'].str.upper().isin(no_orillera).astype(int)
-    # Dias Luz sintetico, fijo por variedad (el mismo valor en todas las fincas y corridas).
-    reglas['DiasLuz'] = [int(np.random.default_rng([p.semilla, int(i)]).integers(p.dias_luz_min, p.dias_luz_max + 1))
-                         for i in reglas['idTipoProgramaVariedad']]
     reglas['CiclosConsecutivos'] = p.ciclos_consecutivos  # PLACEHOLDER
     reglas['CiclosDescanso'] = p.ciclos_descanso          # PLACEHOLDER
     return reglas.reset_index(drop=True)
@@ -166,15 +174,23 @@ def _marcar_orillera(camas):
     return camas
 
 
-def _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, reglas):
-    """Ciclo Total y Densidad para cada variedad x semana x invernadero con orden.
+def _dias_luz_sintetico(id_prod, p):
+    """Dias Luz inventado, fijo por variedad (mismo valor en todas las fincas y corridas). PLACEHOLDER."""
+    return int(np.random.default_rng([p.semilla, int(id_prod)]).integers(p.dias_luz_min, p.dias_luz_max + 1))
+
+
+def _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, p):
+    """Ciclo Total, Densidad y Dias Luz para cada variedad x semana x invernadero con orden.
+
+    Dias Luz sale de parametros dinamicos o es sintetico segun p.fuente_dias_luz.
 
     Jerarquia (se usa la primera con dato y queda anotada en Fuente...):
     1. Exacto  2. Misma semana, otro invernadero (mediana)  3. Mismo invernadero, otra semana
     4. Otro invernadero, otra semana  5. Solo Densidad: catalogo de variedades.
     """
     rangos = defaultdict(list)  # (id_prod, invernadero, parametro) -> [(s_ini, s_fin, valor)]
-    sel = pdyn[pdyn['ParametroDinamico'].isin(PARAMETROS_REQUERIDOS)]
+    requeridos = parametros_requeridos(p)
+    sel = pdyn[pdyn['ParametroDinamico'].isin(requeridos)]
     for idp, inv, prm, s_ini, s_fin, valor in sel[['idTipoProgramaVariedad', 'Invernadero', 'ParametroDinamico',
                                                     'SemanaInicial', 'SemanaFinal', 'Valor']].itertuples(index=False):
         if pd.isna(idp) or pd.isna(s_ini) or pd.isna(s_fin) or pd.isna(valor):
@@ -225,16 +241,17 @@ def _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, reg
         for inv in invernaderos_finca:
             fila = {'idTipoProgramaVariedadProduccion': int(id_prod), 'Variedad': nombre,
                     'SemanaISO': int(semana), 'Invernadero': inv}
-            for prm, col in PARAMETROS_REQUERIDOS.items():
+            for prm, col in requeridos.items():
                 fila[col], fila[f'Fuente{col}'], fila[f'Detalle{col}'] = resolver(int(id_prod), int(semana), inv, prm)
             filas.append(fila)
     cols = (['idTipoProgramaVariedadProduccion', 'Variedad', 'SemanaISO', 'Invernadero'] +
-            [f'{x}{c}' for c in PARAMETROS_REQUERIDOS.values() for x in ('', 'Fuente', 'Detalle')])
+            [f'{x}{c}' for c in requeridos.values() for x in ('', 'Fuente', 'Detalle')])
     res = pd.DataFrame(filas, columns=cols)
 
-    dias_luz = dict(zip(reglas['idTipoProgramaVariedad'].astype(int), reglas['DiasLuz']))
-    res['DiasLuz'] = res['idTipoProgramaVariedadProduccion'].map(dias_luz)
-    res['FuenteDiasLuz'] = np.where(res['DiasLuz'].notna(), FUENTE_DIAS_LUZ, 'Sin dato')
+    if p.fuente_dias_luz == 'sintetico':
+        res['DiasLuz'] = [float(_dias_luz_sintetico(i, p)) for i in res['idTipoProgramaVariedadProduccion']]
+        res['FuenteDiasLuz'] = FUENTE_DIAS_LUZ_SINTETICO
+        res['DetalleDiasLuz'] = f'aleatorio {p.dias_luz_min}-{p.dias_luz_max}, semilla {p.semilla}'
     return res
 
 
@@ -248,7 +265,16 @@ def preparar_finca(raw, finca_cfg, p):
     sie = raw['InfoSiembras']
     sie = sie[(sie['Finca'] == finca) & (sie['ClaseProducto'] == producto)].copy()
     if 'Sector' in sie.columns:
-        sie = sie[sie['Sector'] == sector].copy()
+        # Las siembras PROGRAMADA quedan en el sector PROYECCION de la finca (aun no tienen sector de
+        # produccion): se incluyen y se les asigna el sector de la corrida. SectorOrigen guarda el original.
+        sector_sie = sie['Sector'].astype(str).str.strip().str.upper()
+        es_programada_proy = (sie['Origen'] == 'PROGRAMADA') & (sector_sie == SECTOR_PROGRAMADAS)
+        sie = sie[(sie['Sector'] == sector) | es_programada_proy].copy()
+        sie['SectorOrigen'] = sie['Sector']
+        n_proy = int(es_programada_proy.loc[sie.index].sum())
+        sie.loc[es_programada_proy.loc[sie.index], 'Sector'] = sector
+        if n_proy:
+            ins['avisos'].append(f"{n_proy} siembras PROGRAMADA del sector {SECTOR_PROGRAMADAS} se asignan a {sector}")
     else:
         ins['avisos'].append('InfoSiembras no trae columna Sector: las siembras se filtran solo por Finca')
 
@@ -299,7 +325,7 @@ def preparar_finca(raw, finca_cfg, p):
     invernaderos_finca = sorted(invs_camas & invs_orden, key=orden_natural)
     combinaciones = (siembras_h[['idTipoProgramaVariedadProduccion', 'nombreUnico', 'SemanaISO']]
                      .dropna(subset=['idTipoProgramaVariedadProduccion']).drop_duplicates())
-    param = _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, reglas)
+    param = _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, p)
 
     ins.update(
         InfoSiembras=sie, InfoCamas=camas, ParametrosDinamicos=pdyn, crosswalk=crosswalk, reglas=reglas,

@@ -5,7 +5,7 @@ Las siembras con problema se listan en `siembras_con_error` para saber que carga
 """
 import pandas as pd
 
-from .transformaciones import FUENTE_DIAS_LUZ
+from .transformaciones import parametros_requeridos
 
 _COLS_SIEMBRA = ['ProgramacionSiembraID', 'DetalleID', 'idTipoProgramaVariedad',
                  'idTipoProgramaVariedadProduccion', 'nombreUnico', 'FechaSiembra', 'SemanaISO']
@@ -79,18 +79,23 @@ def validar_finca(ins, p):
                            f"Estan en el orden pero sin camas de produccion: {ins['invernaderos_orden_sin_camas']}"))
 
     # --- Parametros: Ciclo Total, Densidad, Dias Luz y reglas por variedad --------------------
+    # Una fila de ERROR por parametro x variedad, con las semanas en que falta (en ningun invernadero).
     con_id = sh.dropna(subset=['idTipoProgramaVariedadProduccion'])
     if not con_id.empty and ins['invernaderos_finca']:
-        n_inv = (param.dropna(subset=['CicloTotal', 'Densidad'])
-                 .groupby(['idTipoProgramaVariedadProduccion', 'SemanaISO'])['Invernadero'].nunique())
         llaves = list(zip(con_id['idTipoProgramaVariedadProduccion'].astype(int), con_id['SemanaISO'].astype(int)))
-        sin_param = con_id[[n_inv.get(k, 0) == 0 for k in llaves]]
-        if not sin_param.empty:
-            falt = sin_param.groupby(['nombreUnico', 'idTipoProgramaVariedadProduccion']).size()
-            filas.append(_fila(ins, 'ERROR', 'Ciclo Total / Densidad', len(sin_param),
-                               'Sin Ciclo Total o Densidad de produccion en ningun invernadero: ' + ', '.join(
-                                   f"{n} (ID {int(i)})" for n, i in falt.index)))
-            siembras_err.append(_siembras(ins, sin_param, 'Sin Ciclo Total o Densidad'))
+        for col, nombre in (('CicloTotal', 'Ciclo Total'), ('Densidad', 'Densidad'), ('DiasLuz', 'Dias Luz')):
+            # (en modo sintetico Dias Luz siempre tiene valor, asi que no genera errores)
+            n_inv = (param.dropna(subset=[col])
+                     .groupby(['idTipoProgramaVariedadProduccion', 'SemanaISO'])['Invernadero'].nunique())
+            sin_param = con_id[[n_inv.get(k, 0) == 0 for k in llaves]]
+            if sin_param.empty:
+                continue
+            for (variedad, id_prod), g in sin_param.groupby(['nombreUnico', 'idTipoProgramaVariedadProduccion']):
+                semanas = ', '.join(str(int(s)) for s in sorted(g['SemanaISO'].unique()))
+                filas.append(_fila(ins, 'ERROR', f'Sin {nombre}', len(g),
+                                   f"{variedad} (ID {int(id_prod)}) no tiene {nombre} en parametros dinamicos "
+                                   f"en ningun invernadero. Semanas: {semanas}"))
+            siembras_err.append(_siembras(ins, sin_param, f'Sin {nombre}'))
 
     reglas = ins['reglas']
     ids_regla = set(reglas['idTipoProgramaVariedad'].astype(int))
@@ -99,17 +104,14 @@ def validar_finca(ins, p):
         filas.append(_fila(ins, 'ERROR', 'Reglas basicas', len(sin_regla),
                            'Siembras de variedades sin reglas de compatibilidad (tipo de invernadero, cama, orillera)'))
         siembras_err.append(_siembras(ins, sin_regla, 'Sin reglas basicas'))
-    sin_dl = con_id[con_id['idTipoProgramaVariedadProduccion'].astype(int).map(
-        dict(zip(reglas['idTipoProgramaVariedad'].astype(int), reglas['DiasLuz']))).isna()]
-    if not sin_dl.empty:
-        filas.append(_fila(ins, 'ERROR', 'Dias Luz', len(sin_dl), 'Siembras de variedades sin Dias Luz'))
-        siembras_err.append(_siembras(ins, sin_dl, 'Sin Dias Luz'))
-    if not param.empty and (param['FuenteDiasLuz'] == FUENTE_DIAS_LUZ).all():
-        filas.append(_fila(ins, 'AVISO', 'Dias Luz', '', 'Sin fuente real: se usa el valor sintetico por variedad'))
 
     # Detalle de los parametros que no salieron exactos (hoja Validacion_Parametros)
+    if p.fuente_dias_luz == 'sintetico':
+        filas.append(_fila(ins, 'AVISO', 'Dias Luz', '',
+                           f'Dias Luz SINTETICO: aleatorio {p.dias_luz_min}-{p.dias_luz_max} fijo por variedad '
+                           f'(semilla {p.semilla}). Para usar parametros dinamicos: fuente_dias_luz="parametros"'))
     detalle = []
-    for col, nombre in (('CicloTotal', 'Ciclo Total'), ('Densidad', 'Densidad')):
+    for nombre, col in parametros_requeridos(p).items():
         no_ex = param[param[f'Fuente{col}'] != 'Exacto']
         detalle.append(no_ex.assign(Parametro=nombre, ValorUsado=no_ex[col], Fuente=no_ex[f'Fuente{col}'],
                                     Detalle=no_ex[f'Detalle{col}'])[

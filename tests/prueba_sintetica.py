@@ -40,7 +40,7 @@ def generar_raw(hoy):
                 uid += 1
         for nombre, _, idp in VARIEDADES:
             for inv in range(1, 5):
-                for prm, valor in (('Ciclo Total', 84), ('Densidad', 60)):
+                for prm, valor in (('Ciclo Total', 84), ('Densidad', 60), ('Dias Luz', 17)):
                     pdyn.append({'Finca': finca, 'Producto': 'POMPON ', 'Invernadero': inv, 'idTipoProgramaVariedad': idp,
                                  'ParametroDinamico': prm, 'SemanaInicial': '202601', 'SemanaFinal': '202752',
                                  'Valor': valor, 'TipoPrograma': 'PRODUCCION'})
@@ -95,14 +95,16 @@ def correr(raw, p):
               for fs, ins in insumos.items()}
     with tempfile.TemporaryDirectory() as tmp:
         resultados.exportar_excel(Path(tmp) / 'prueba.xlsx', salida, reporte, vp)
-        hojas = pd.ExcelFile(Path(tmp) / 'prueba.xlsx').sheet_names
+        with pd.ExcelFile(Path(tmp) / 'prueba.xlsx') as xls:
+            hojas = xls.sheet_names
     modelo, detalle, problemas = salida_sql.preparar_salida(salida, insumos, raw['VW_Semanas'], p.hoy())
     return insumos, reporte, {'salida': salida, 'hojas': hojas, 'modelo': modelo, 'detalle': detalle, 'problemas': problemas}
 
 
-if __name__ == '__main__':
-    hoy = date(2026, 11, 4)
-    p = Parametros(fincas=[{'Finca': f, 'Sector': s} for f, s in FINCAS.items()], fecha_corte=hoy)
+def probar(fuente_dias_luz, hoy):
+    print(f"\n========== fuente_dias_luz = {fuente_dias_luz!r} ==========")
+    p = Parametros(fincas=[{'Finca': f, 'Sector': s} for f, s in FINCAS.items()], fecha_corte=hoy,
+                   fuente_dias_luz=fuente_dias_luz)
     p.fincas[0]['CamasSemanaPorFrente'] = {'A': 155, 'B': 85}
 
     # 1) Datos completos: debe correr de punta a punta
@@ -111,6 +113,9 @@ if __name__ == '__main__':
     for fs, ins in insumos.items():
         assert ins['horizonte_semanas'] == 6, (fs, ins['horizonte_semanas'])
         assert len(ins['siembras_horizonte']) == 18 and len(ins['siembras_vencidas']) == 3
+        fuente = ins['parametros_resueltos']['FuenteDiasLuz']
+        esperado = 'Sintetico (sin fuente real)' if fuente_dias_luz == 'sintetico' else 'Exacto'
+        assert (fuente == esperado).all(), fuente.value_counts()
     res = pd.DataFrame([x['resumen'] for x in r['salida'].values()])
     print(res.to_string(index=False))
     assert (res['PlantasAsignadas'] > 0).all()
@@ -118,14 +123,24 @@ if __name__ == '__main__':
     assert len(r['modelo']) > 0 and len(r['detalle']) > 0
     print('Hojas:', r['hojas'])
 
-    # 2) Falta Ciclo Total de una variedad en CAMPO VERDE: debe detenerse con ERROR
-    raw = generar_raw(hoy)
-    pd_ = raw['ParametrosDinamicos']
-    raw['ParametrosDinamicos'] = pd_[~((pd_['Finca'] == 'CAMPO VERDE') & (pd_['idTipoProgramaVariedad'] == 203) &
-                                      (pd_['ParametroDinamico'] == 'Ciclo Total'))]
-    _, reporte, r = correr(raw, p)
-    errores = reporte[reporte['Nivel'] == 'ERROR']
-    assert r is None and list(errores['Validacion']) == ['Ciclo Total / Densidad'], errores
-    print('\nValidacion detuvo la corrida como se esperaba:')
-    print(errores[['FincaSector', 'Validacion', 'Cantidad', 'Detalle']].to_string(index=False))
+    # 2) Falta un parametro de una variedad en CAMPO VERDE: debe detenerse con ERROR
+    faltantes = [('Ciclo Total', 'Sin Ciclo Total')]
+    if fuente_dias_luz == 'parametros':
+        faltantes.append(('Dias Luz', 'Sin Dias Luz'))
+    for prm, validacion in faltantes:
+        raw = generar_raw(hoy)
+        pd_ = raw['ParametrosDinamicos']
+        raw['ParametrosDinamicos'] = pd_[~((pd_['Finca'] == 'CAMPO VERDE') & (pd_['idTipoProgramaVariedad'] == 203) &
+                                          (pd_['ParametroDinamico'] == prm))]
+        _, reporte, r = correr(raw, p)
+        errores = reporte[reporte['Nivel'] == 'ERROR']
+        assert r is None and list(errores['Validacion']) == [validacion], errores
+        print('\nValidacion detuvo la corrida como se esperaba:')
+        print(errores[['FincaSector', 'Validacion', 'Cantidad', 'Detalle']].to_string(index=False))
+
+
+if __name__ == '__main__':
+    hoy = date(2026, 11, 4)
+    for fuente in ('sintetico', 'parametros'):
+        probar(fuente, hoy)
     print('\nPRUEBA OK')

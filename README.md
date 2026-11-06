@@ -35,7 +35,9 @@ proceso sigue funcionando.
 
 ## Supuestos pendientes de validar con negocio
 
-- Días Luz sintético (15–19, fijo por variedad).
+- Días Luz: no hay datos en la fuente. Por defecto `fuente_dias_luz='sintetico'` (15–19, fijo por
+  variedad). Con `fuente_dias_luz='parametros'` se toma el parámetro dinámico `Dias Luz` de
+  `pa_ConsultaParametroDinamicoModeloRutaSiembra`.
 - `RequiereLuz` = True para todas las variedades.
 - `CiclosConsecutivos` / `CiclosDescanso` = 3 / 2.
 

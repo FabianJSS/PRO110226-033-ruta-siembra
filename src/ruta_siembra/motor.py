@@ -52,14 +52,15 @@ def _cola_priorizada(ins):
         cola['SiembraUID'] = (cola['ProgramacionSiembraID'].astype(str) + '_' +
                               cola.groupby('ProgramacionSiembraID').cumcount().astype(str))
 
-    # RF-14: grupos de Dias Luz, de mayor a menor; dentro del grupo se conserva el orden RF-10.
-    reglas = ins['reglas']
-    cola = cola.merge(reglas[['idTipoProgramaVariedad', 'DiasLuz']].rename(
-        columns={'idTipoProgramaVariedad': 'idTipoProgramaVariedadProduccion'}),
-        on='idTipoProgramaVariedadProduccion', how='left')
+    # RF-14: grupos de Dias Luz (parametro dinamico), de mayor a menor; dentro del grupo se conserva el orden RF-10.
+    dl_ref = (param.dropna(subset=['DiasLuz'])
+              .groupby(['idTipoProgramaVariedadProduccion', 'SemanaISO'])['DiasLuz'].median().round().to_dict())
+    cola['DiasLuz'] = [dl_ref.get((i, int(s))) for i, s in
+                       zip(cola['idTipoProgramaVariedadProduccion'], cola['SemanaISO'])]
+    cola = cola.dropna(subset=['DiasLuz'])
+    cola['DiasLuz'] = cola['DiasLuz'].astype(int)
     cola = cola.sort_values('DiasLuz', ascending=False, kind='stable').reset_index(drop=True)
     return cola
-
 
 def ejecutar_motor(ins, p, verbose=True):
     """Corre el motor para una finca-sector. Devuelve un diccionario con los resultados crudos."""
