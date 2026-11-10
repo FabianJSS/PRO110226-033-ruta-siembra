@@ -97,7 +97,7 @@ def ejecutar_motor(ins, p, verbose=True):
     invernaderos_validos = set(orden_grupo['Invernadero'].astype(str)) & set(InfoCamas_idx['Invernadero'].astype(str))
     InfoCamas_idx = InfoCamas_idx[InfoCamas_idx['Invernadero'].astype(str).isin(invernaderos_validos)]
 
-    dias_alistamiento = -p.dias_alistamiento_manual
+    dias_alist_por_producto = {prod: d for prod, (d, _) in ins['alistamiento'].items() if d is not None}
     calendario_camas = _calendario_inicial(InfoSiembras)
     fecha_libre_desde = {k: max(fin for (_, fin) in v) + timedelta(days=1) for k, v in calendario_camas.items()}
 
@@ -129,7 +129,8 @@ def ejecutar_motor(ins, p, verbose=True):
     for i in lista_siembras:
         s = siembras_dict[i]
         id_prod, semana = int(s['idTipoProgramaVariedadProduccion']), int(s['SemanaISO'])
-        inicio_ocupacion = s['FechaSiembra'] + timedelta(days=dias_alistamiento)
+        dias_alist = dias_alist_por_producto.get(s.get('ClaseProducto'), p.dias_alistamiento_manual)
+        inicio_ocupacion = s['FechaSiembra'] - timedelta(days=dias_alist)
         candidatas = camas_compatibles_por_variedad.get(id_prod)
         if candidatas is None or candidatas.empty:
             continue
@@ -216,7 +217,11 @@ def ejecutar_motor(ins, p, verbose=True):
     else:
         peso_frente = {f: a / sum(area_frente.values()) for f, a in area_frente.items()}
 
-    camas_key_por_inv = {h: [cama_id_to_key[c] for c in camas_por_invernadero[h]['CamaInvernaderoID']] for h in invernaderos}
+    # Perennes: las camas se liberan por descarte de cultivos de varios anios, no por ciclos. El frente
+    # recorre el orden buscando camas libres, sin la regla de no saltar ni el minimo de camas libres.
+    sin_saltos = p.frente_sin_saltos and ins.get('TipoProducto', 1) == 1
+
+    camas_key_por_inv = {h:[cama_id_to_key[c] for c in camas_por_invernadero[h]['CamaInvernaderoID']] for h in invernaderos}
 
     def _fraccion_libre_cultivo_anterior(h, fecha):
         claves = camas_key_por_inv[h]
@@ -406,7 +411,7 @@ def ejecutar_motor(ins, p, verbose=True):
                     return
                 h = lista[(puntero[f] - p.orden_lookback + paso) % n]
                 # Abrir el siguiente invernadero solo si tiene suficientes camas libres de cultivo anterior.
-                if (p.frente_sin_saltos and paso > 0 and paso not in pasos_usados[f]
+                if (sin_saltos and paso > 0 and paso not in pasos_usados[f]
                         and _fraccion_libre_cultivo_anterior(h, fecha_semana) < p.porc_min_camas_libres_para_abrir):
                     return
                 asigno_h = False
@@ -417,7 +422,7 @@ def ejecutar_motor(ins, p, verbose=True):
                 if asigno_h and paso not in pasos_usados[f]:
                     pasos_usados[f].append(paso)
                 # Sin saltos: si no recibio nada y todavia tiene cultivo anterior, el frente se detiene.
-                if (p.frente_sin_saltos and not asigno_h and paso not in pasos_usados[f]
+                if (sin_saltos and not asigno_h and paso not in pasos_usados[f]
                         and _con_cultivo_anterior(h, fecha_semana)):
                     return
 

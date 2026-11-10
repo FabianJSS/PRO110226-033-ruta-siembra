@@ -1,5 +1,16 @@
 # Historial de versiones
 
+## 2026-11-10 — Perennes: CALAFATE PRODUCCION PERENNES y VALMAR (rama perennes-valmar-calafate)
+- Por finca: `TipoProducto` (1 cíclicos, 2 perennes) y `Productos` (ClaseProducto de las PROGRAMADA).
+- Parámetros de perennes con `pa_ConsultaParametroDinamicoModeloRutaSiembra @prmTipoProducto=2`;
+  `Ciclo Total Semana` se pasa a días (×7). Los cíclicos se piden con `@prmTipoProducto=1`.
+- El producto solo filtra las PROGRAMADA: las HISTORICO/REAL de todo el sector ocupan camas.
+- Alistamiento de perennes: tabla si tiene Semanas > 0; si no, provisional (ALSTROEMERIA y
+  CHARMELIA 5 semanas, ROSE y SPRAY ROSE 7) con AVISO. Cíclicos siguen con los 4 días manuales.
+- Perennes: sin exigencia de luz, sin agrupación por Días Luz (RF-14 es solo crisantemos) y el
+  frente recorre el orden buscando camas libres (sin la regla de no saltar ni el 25% libre).
+- Parámetros: nuevo respaldo provisional "Invernadero de la finca sin orden" (antes de "Sin dato").
+
 ## 2026-11-10 — Orden de invernaderos solo desde PRODUCCIONS
 - El orden de invernaderos se toma únicamente de `SM_RTS.pa_ConsultaOrdenInvernaderoModeloRutaSiembra`
   en `SERVIDOR_SM_RTS` (PRODUCCIONS). Se quitaron los respaldos PRUEBASF2 y

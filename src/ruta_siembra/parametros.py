@@ -10,10 +10,18 @@ from typing import Optional
 @dataclass
 class Parametros:
     # Fincas a correr. Cada una se identifica por Finca + Sector (ej. CALAFATE - PRODUCCION CICLICOS).
-    # Llaves opcionales por finca: 'CamasSemanaPorFrente' = {'A': 155, 'B': 85} (reparto semanal
-    # aproximado de camas por frente; si no se da, se reparte en proporcion al area de cada frente).
+    # Llaves opcionales por finca:
+    #   'CamasSemanaPorFrente' = {'A': 155, 'B': 85} (reparto semanal aproximado de camas por frente;
+    #       si no se da, se reparte en proporcion al area de cada frente).
+    #   'TipoProducto' = 1 ciclicos (por defecto) o 2 perennes (@prmTipoProducto de los parametros dinamicos).
+    #   'Productos' = lista de ClaseProducto de las siembras PROGRAMADA a ubicar (por defecto [producto]).
     fincas: list = field(default_factory=list)
     producto: str = 'POMPON'
+
+    # Alistamiento provisional de perennes, en semanas, mientras se llena
+    # pa_ConsultaAlistamientoModeloRutaSiembra. PLACEHOLDER.
+    alistamiento_semanas_provisional: dict = field(default_factory=lambda: {
+        'ALSTROEMERIA': 5, 'ALSTROEMERIA CHARMELIA': 5, 'ROSE': 7, 'SPRAY ROSE': 7})
 
     # Horizonte: arranca el lunes de la semana de `fecha_corte` (None = hoy) y llega hasta la ultima
     # siembra PROGRAMADA de cada finca. Las PROGRAMADA de semanas anteriores no entran (se reportan).
@@ -49,6 +57,12 @@ class Parametros:
 
     def etiqueta(self, finca_cfg):
         return f"{finca_cfg['Finca']} - {finca_cfg['Sector']}"
+
+    def productos(self, finca_cfg):
+        return list(finca_cfg.get('Productos') or [self.producto])
+
+    def tipo_producto(self, finca_cfg):
+        return int(finca_cfg.get('TipoProducto', 1))
 
     def hoy(self):
         return self.fecha_corte or date.today()
