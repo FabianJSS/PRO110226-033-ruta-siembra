@@ -1,0 +1,359 @@
+"""Fase 2 -- Transformacion: de las tablas crudas de SQL a los insumos del motor, por finca-sector.
+
+No consulta ninguna base de datos. Todo lo que se calcula aqui queda en un diccionario `ins`
+(insumos de la finca) que despues usan las validaciones, el motor y los resultados.
+"""
+import re
+from collections import defaultdict
+from datetime import date, timedelta
+
+import numpy as np
+import pandas as pd
+
+SECTOR_PROGRAMADAS = 'PROYECCION'  # sector en el que InfoSiembras trae las siembras PROGRAMADA
+PARAMETROS_REQUERIDOS = {'Ciclo Total': 'CicloTotal', 'Densidad': 'Densidad'}
+PARAMETRO_DIAS_LUZ = {'Dias Luz': 'DiasLuz'}   # solo con Parametros.fuente_dias_luz = 'parametros'
+FUENTES_DIAS_LUZ = ('sintetico', 'parametros')
+FUENTE_DIAS_LUZ_SINTETICO = 'Sintetico (sin fuente real)'
+
+
+def parametros_requeridos(p):
+    """Parametros dinamicos que se resuelven por variedad x semana x invernadero segun la corrida."""
+    if p.fuente_dias_luz not in FUENTES_DIAS_LUZ:
+        raise ValueError(f"fuente_dias_luz debe ser uno de {FUENTES_DIAS_LUZ}, no {p.fuente_dias_luz!r}")
+    if p.fuente_dias_luz == 'parametros':
+        return {**PARAMETROS_REQUERIDOS, **PARAMETRO_DIAS_LUZ}
+    return dict(PARAMETROS_REQUERIDOS)
+
+# ----------------------------------------------------------------------------------------------
+# Utilidades de semanas y camas
+# ----------------------------------------------------------------------------------------------
+def semana_iso(fecha):
+    """Fecha -> AAAASS (semana ISO)."""
+    iso = fecha.isocalendar()
+    return int(f"{iso[0]}{iso[1]:02d}")
+
+
+def lunes_de_semana(fecha):
+    fecha = pd.Timestamp(fecha).normalize()
+    return fecha - pd.Timedelta(days=fecha.weekday())
+
+
+def _semana_a_fecha(semana):  # AAAASS -> lunes de esa semana ISO
+    anio, sem = divmod(int(semana), 100)
+    try:
+        return date.fromisocalendar(anio, sem, 1)
+    except ValueError:  # semana 53 en un anio que solo tiene 52
+        return date.fromisocalendar(anio, 52, 1) + timedelta(weeks=sem - 52)
+
+
+def _distancia_semanas(s1, s2):
+    return abs((_semana_a_fecha(s1) - _semana_a_fecha(s2)).days) // 7
+
+
+def orden_natural(valor):
+    valor = str(valor)
+    return (0, int(valor), '') if valor.isdigit() else (1, 0, valor)
+
+
+def parse_cama(nombre_cama):
+    """'12A' -> (12, 'A'). Devuelve (None, None) si el nombre no tiene ese formato."""
+    m = re.match(r'(\d+)([AB])', str(nombre_cama))
+    return (int(m.group(1)), m.group(2)) if m else (None, None)
+
+
+def indice_zigzag(numero, lado):
+    return (numero - 1) * 2 + (0 if lado == 'A' else 1)
+
+
+# ----------------------------------------------------------------------------------------------
+# 2.0 Limpieza general (todas las fincas)
+# ----------------------------------------------------------------------------------------------
+def preparar_fuentes(raw):
+    """Normaliza las tablas crudas una sola vez. Devuelve (raw_limpio, avisos)."""
+    raw = dict(raw)
+    avisos = []
+
+    pdyn = raw['ParametrosDinamicos'].copy()
+    s_ini = pd.to_numeric(pdyn['SemanaInicial'], errors='coerce')
+    s_fin = pd.to_numeric(pdyn['SemanaFinal'], errors='coerce')
+    n_malas = int((s_ini.isna() | s_fin.isna()).sum())
+    if n_malas:
+        avisos.append(f"{n_malas} filas de ParametrosDinamicos con SemanaInicial/SemanaFinal no numerica (se ignoran)")
+    pdyn['SemanaInicial'] = s_ini.astype('Int64')
+    pdyn['SemanaFinal'] = s_fin.astype('Int64')
+    pdyn['Producto'] = pdyn['Producto'].astype(str).str.strip()
+    pdyn['Invernadero'] = pdyn['Invernadero'].astype(str).str.strip()
+    raw['ParametrosDinamicos'] = pdyn
+
+    sie = raw['InfoSiembras'].copy()
+    for col in ('FechaSiembra', 'fechaDescarte'):
+        if col in sie.columns:
+            sie[col] = pd.to_datetime(sie[col])
+    raw['InfoSiembras'] = sie
+
+    # Orden de invernaderos: se usa la primera fuente que traiga la finca-sector, en este orden.
+    raw['_fuentes_orden'] = [
+        ('SM_RTS principal (pa_ConsultaOrdenInvernaderoModeloRutaSiembra)', raw['OrdenInvernadero_sm_rts']),
+        ('PRUEBASF2 (pa_ConsultaOrdenInvernaderoModeloRutaSiembra, respaldo)', raw['OrdenInvernadero_pruebasf2']),
+        ('PRODUCCION06 (ml_models.OrdenInvernaderoCompleto, respaldo)', raw['OrdenInvernadero_respaldo']),
+    ]
+
+    # Sector de cada fila del orden de invernaderos (via UbicacionInvernaderoID).
+    raw['_sector_por_ubicacion_inv'] = (
+        raw['UbicacionInvernadero']
+        .merge(raw['Ubicacion'], left_on='idUbicacion', right_on='id', suffixes=('', '_ubic'))
+        .set_index('id')['Sector'].to_dict()
+    )
+    return raw, avisos
+
+
+# ----------------------------------------------------------------------------------------------
+# 2.1 - 2.7 Insumos de una finca-sector
+# ----------------------------------------------------------------------------------------------
+def _orden_vigente(df, finca, sector, sector_por_ubicacion_inv):
+    # La tabla de orden trae varias fincas/sectores y ordenes activos e inactivos. Se deja solo el
+    # sector de la finca, los detalles activos y, si un invernadero quedo en mas de un frente, el
+    # del orden activo y el mas reciente.
+    if 'Finca' not in df.columns:
+        return pd.DataFrame()
+    df = df[df['Finca'] == finca].copy()
+    if 'UbicacionInvernaderoID' in df.columns:
+        df['Sector'] = df['UbicacionInvernaderoID'].map(sector_por_ubicacion_inv)
+        df = df[df['Sector'] == sector]
+    if df.empty or 'OrdenInvernaderoDetalleEstado' not in df.columns:
+        return df
+    df = df[df['OrdenInvernaderoDetalleEstado'].astype(bool)]
+    prioridad = [c for c in ('OrdenInvernaderoEstado', 'OrdenInvernaderoFechaRegistro') if c in df.columns]
+    if prioridad:
+        df = df.sort_values(prioridad, ascending=False, kind='stable')
+    return df.assign(_inv=df['Invernadero'].astype(str)).drop_duplicates('_inv').drop(columns='_inv')
+
+
+def _crosswalk(siembras, tipo_programa_variedad):
+    """PROYECCION -> PRODUCCION: las PROGRAMADA traen el ID de proyeccion; los parametros estan en
+    el ID de produccion de la misma variedad."""
+    ids_proy = siembras.loc[siembras['Origen'] == 'PROGRAMADA', 'idTipoProgramaVariedad'].dropna().unique()
+    tpv = tipo_programa_variedad
+    variedades = tpv.loc[tpv['id'].isin(ids_proy), 'idVariedad'].unique()
+    tpv = tpv[tpv['idVariedad'].isin(variedades)]
+    proy = tpv[tpv['tipoPrograma'] == 'PROYECCION'][['id', 'idVariedad']].rename(columns={'id': 'idTipoProgramaVariedad'})
+    prod = tpv[tpv['tipoPrograma'] == 'PRODUCCION'][['idVariedad', 'id', 'densidad', 'nombreUnico']].rename(
+        columns={'id': 'idTipoProgramaVariedadProduccion'})
+    return proy.merge(prod, on='idVariedad', how='left')
+
+
+def _reglas_basicas(crosswalk, camas, p):
+    """Compatibilidad por variedad (ID de produccion). Valores sinteticos -- ver supuestos."""
+    reglas = (crosswalk[['idTipoProgramaVariedadProduccion', 'nombreUnico']].dropna().drop_duplicates()
+              .rename(columns={'idTipoProgramaVariedadProduccion': 'idTipoProgramaVariedad'}).copy())
+    reglas['idTipoProgramaVariedad'] = reglas['idTipoProgramaVariedad'].astype(int)
+    reglas['TipoInvernadero'] = p.tipo_invernadero_requerido
+    tipos_cama = tuple(camas['TipoCama'].dropna().unique())  # POMPON: cualquier tipo de cama de la finca
+    reglas['TipoCama'] = [tipos_cama] * len(reglas)
+    reglas['Luz'] = 1  # PLACEHOLDER
+    no_orillera = {v.upper() for v in p.variedades_no_orillera}
+    reglas['NoOrillera'] = reglas['nombreUnico'].str.upper().isin(no_orillera).astype(int)
+    reglas['CiclosConsecutivos'] = p.ciclos_consecutivos  # PLACEHOLDER
+    reglas['CiclosDescanso'] = p.ciclos_descanso          # PLACEHOLDER
+    return reglas.reset_index(drop=True)
+
+
+def _marcar_orillera(camas):
+    """Orillera = primera y ultima cama de cada lado de cada invernadero (min/max reales por lado,
+    porque los invernaderos tipo muela no empiezan en la cama 1 ni terminan igual en A y B)."""
+    partes = camas['Cama'].apply(parse_cama)
+    camas['NumeroCama'] = [p[0] for p in partes]
+    camas['Lado'] = [p[1] for p in partes]
+    validas = camas['NumeroCama'].notna()
+    bordes = (camas[validas].groupby(['Invernadero', 'Lado'])['NumeroCama'].agg(['min', 'max'])
+              .rename(columns={'min': 'NumeroMinCamaLado', 'max': 'NumeroMaxCamaLado'}).reset_index())
+    camas = camas.merge(bordes, on=['Invernadero', 'Lado'], how='left')
+    camas['Orillera'] = ((camas['NumeroCama'] == camas['NumeroMinCamaLado']) |
+                         (camas['NumeroCama'] == camas['NumeroMaxCamaLado'])).astype(int)
+    return camas
+
+
+def _dias_luz_sintetico(id_prod, p):
+    """Dias Luz inventado, fijo por variedad (mismo valor en todas las fincas y corridas). PLACEHOLDER."""
+    return int(np.random.default_rng([p.semilla, int(id_prod)]).integers(p.dias_luz_min, p.dias_luz_max + 1))
+
+
+def _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, p):
+    """Ciclo Total, Densidad y Dias Luz para cada variedad x semana x invernadero con orden.
+
+    Dias Luz sale de parametros dinamicos o es sintetico segun p.fuente_dias_luz.
+
+    Jerarquia (se usa la primera con dato y queda anotada en Fuente...):
+    1. Exacto  2. Misma semana, otro invernadero (mediana)  3. Mismo invernadero, otra semana
+    4. Otro invernadero, otra semana  5. Solo Densidad: catalogo de variedades.
+    """
+    rangos = defaultdict(list)  # (id_prod, invernadero, parametro) -> [(s_ini, s_fin, valor)]
+    requeridos = parametros_requeridos(p)
+    sel = pdyn[pdyn['ParametroDinamico'].isin(requeridos)]
+    for idp, inv, prm, s_ini, s_fin, valor in sel[['idTipoProgramaVariedad', 'Invernadero', 'ParametroDinamico',
+                                                    'SemanaInicial', 'SemanaFinal', 'Valor']].itertuples(index=False):
+        if pd.isna(idp) or pd.isna(s_ini) or pd.isna(s_fin) or pd.isna(valor):
+            continue
+        rangos[(int(idp), str(inv), prm)].append((int(s_ini), int(s_fin), float(valor)))
+
+    cat = crosswalk.dropna(subset=['idTipoProgramaVariedadProduccion', 'densidad']).drop_duplicates(
+        'idTipoProgramaVariedadProduccion')
+    densidad_catalogo = dict(zip(cat['idTipoProgramaVariedadProduccion'].astype(int), cat['densidad']))
+
+    def en_semana(rs, semana):
+        for s_ini, s_fin, valor in rs:
+            if s_ini <= semana <= s_fin:
+                return valor
+        return None
+
+    def mas_cercano(rs, semana):
+        mejor = None
+        for s_ini, s_fin, valor in rs:
+            dist = 0 if s_ini <= semana <= s_fin else min(_distancia_semanas(semana, s_ini),
+                                                          _distancia_semanas(semana, s_fin))
+            if mejor is None or dist < mejor[0]:
+                mejor = (dist, valor)
+        return mejor
+
+    def resolver(id_prod, semana, inv, prm):
+        exacto = en_semana(rangos.get((id_prod, inv, prm), []), semana)
+        if exacto is not None:
+            return exacto, 'Exacto', ''
+        misma = [v for otro in invernaderos_finca if otro != inv
+                 for v in [en_semana(rangos.get((id_prod, otro, prm), []), semana)] if v is not None]
+        if misma:
+            return float(np.median(misma)), 'Misma semana, otro invernadero', f'mediana de {len(misma)} invernaderos'
+        cerca = mas_cercano(rangos.get((id_prod, inv, prm), []), semana)
+        if cerca:
+            return cerca[1], 'Mismo invernadero, otra semana', f'a {cerca[0]} semanas'
+        otros = [(c[0], orden_natural(o), c[1], o) for o in invernaderos_finca
+                 for c in [mas_cercano(rangos.get((id_prod, o, prm), []), semana)] if c]
+        if otros:
+            dist, _, valor, o = min(otros)
+            return valor, 'Otro invernadero, otra semana', f'invernadero {o}, a {dist} semanas'
+        if prm == 'Densidad' and id_prod in densidad_catalogo:
+            return float(densidad_catalogo[id_prod]), 'Catalogo de variedades', 'VW_TipoProgramaVariedad'
+        return None, 'Sin dato', ''
+
+    filas = []
+    for id_prod, nombre, semana in combinaciones.itertuples(index=False):
+        for inv in invernaderos_finca:
+            fila = {'idTipoProgramaVariedadProduccion': int(id_prod), 'Variedad': nombre,
+                    'SemanaISO': int(semana), 'Invernadero': inv}
+            for prm, col in requeridos.items():
+                fila[col], fila[f'Fuente{col}'], fila[f'Detalle{col}'] = resolver(int(id_prod), int(semana), inv, prm)
+            filas.append(fila)
+    cols = (['idTipoProgramaVariedadProduccion', 'Variedad', 'SemanaISO', 'Invernadero'] +
+            [f'{x}{c}' for c in requeridos.values() for x in ('', 'Fuente', 'Detalle')])
+    res = pd.DataFrame(filas, columns=cols)
+
+    if p.fuente_dias_luz == 'sintetico':
+        res['DiasLuz'] = [float(_dias_luz_sintetico(i, p)) for i in res['idTipoProgramaVariedadProduccion']]
+        res['FuenteDiasLuz'] = FUENTE_DIAS_LUZ_SINTETICO
+        res['DetalleDiasLuz'] = f'aleatorio {p.dias_luz_min}-{p.dias_luz_max}, semilla {p.semilla}'
+    return res
+
+
+def preparar_finca(raw, finca_cfg, p):
+    """Construye todos los insumos de una finca-sector. No valida: solo transforma y anota avisos."""
+    finca, sector, producto = finca_cfg['Finca'], finca_cfg['Sector'], p.producto
+    ins = {'Finca': finca, 'Sector': sector, 'FincaSector': p.etiqueta(finca_cfg),
+           'camas_semana_por_frente': finca_cfg.get('CamasSemanaPorFrente', {}), 'avisos': []}
+
+    # 2.1 Filtro de finca-sector y producto
+    sie = raw['InfoSiembras']
+    sie = sie[(sie['Finca'] == finca) & (sie['ClaseProducto'] == producto)].copy()
+    if 'Sector' in sie.columns:
+        # Las siembras PROGRAMADA quedan en el sector PROYECCION de la finca (aun no tienen sector de
+        # produccion): se incluyen y se les asigna el sector de la corrida. SectorOrigen guarda el original.
+        sector_sie = sie['Sector'].astype(str).str.strip().str.upper()
+        es_programada_proy = (sie['Origen'] == 'PROGRAMADA') & (sector_sie == SECTOR_PROGRAMADAS)
+        sie = sie[(sie['Sector'] == sector) | es_programada_proy].copy()
+        sie['SectorOrigen'] = sie['Sector']
+        n_proy = int(es_programada_proy.loc[sie.index].sum())
+        sie.loc[es_programada_proy.loc[sie.index], 'Sector'] = sector
+        if n_proy:
+            ins['avisos'].append(f"{n_proy} siembras PROGRAMADA del sector {SECTOR_PROGRAMADAS} se asignan a {sector}")
+    else:
+        ins['avisos'].append('InfoSiembras no trae columna Sector: las siembras se filtran solo por Finca')
+
+    camas = raw['InfoCamas']
+    camas = camas[(camas['Finca'] == finca) & (camas['InvernaderoVirtual'] == 0) &
+                  (camas['Sector'] == sector)].copy()
+    camas['Area'] = camas['LargoCama'] * camas['AnchoCama']
+
+    pdyn = raw['ParametrosDinamicos']
+    pdyn = pdyn[(pdyn['Finca'] == finca) & (pdyn['Producto'] == producto)].copy()
+
+    # Orden de invernaderos: primera fuente que traiga la finca-sector.
+    orden, fuente_orden = pd.DataFrame(), None
+    for nombre, df in raw['_fuentes_orden']:
+        filtrado = _orden_vigente(df, finca, sector, raw['_sector_por_ubicacion_inv'])
+        if not filtrado.empty:
+            orden, fuente_orden = filtrado, nombre
+            break
+    ins.update(Orden=orden, FuenteOrden=fuente_orden)
+
+    # 2.2 Crosswalk PROYECCION -> PRODUCCION
+    crosswalk = _crosswalk(sie, raw['TipoProgramaVariedad'])
+    sie = sie.merge(crosswalk[['idTipoProgramaVariedad', 'idTipoProgramaVariedadProduccion', 'densidad', 'nombreUnico']],
+                    on='idTipoProgramaVariedad', how='left')
+
+    # 2.3 Reglas basicas por variedad (sinteticas) y 2.4 orillera
+    reglas = _reglas_basicas(crosswalk, camas, p)
+    camas = _marcar_orillera(camas)
+
+    # 2.5 Horizonte: de la semana actual a la ultima siembra PROGRAMADA de la finca
+    inicio = lunes_de_semana(p.hoy())
+    prog = sie[sie['Origen'] == 'PROGRAMADA']
+    vencidas = prog[prog['FechaSiembra'] < inicio]
+    siembras_h = prog[prog['FechaSiembra'] >= inicio].copy()
+    if siembras_h.empty:
+        semanas, fin = 0, inicio
+    else:
+        semanas = (siembras_h['FechaSiembra'].max() - inicio).days // 7 + 1
+        fin = inicio + pd.Timedelta(weeks=semanas)
+    siembras_h['SemanaISO'] = siembras_h['FechaSiembra'].apply(semana_iso)
+    if not vencidas.empty:
+        ins['avisos'].append(f"{len(vencidas)} siembras PROGRAMADA de semanas anteriores a la actual no entran "
+                             f"(la mas antigua: {vencidas['FechaSiembra'].min().date()})")
+
+    # 2.6 Parametros por variedad x semana x invernadero con orden
+    invs_camas = set(camas['Invernadero'].astype(str))
+    invs_orden = set(orden['Invernadero'].astype(str)) if not orden.empty else set()
+    invernaderos_finca = sorted(invs_camas & invs_orden, key=orden_natural)
+    combinaciones = (siembras_h[['idTipoProgramaVariedadProduccion', 'nombreUnico', 'SemanaISO']]
+                     .dropna(subset=['idTipoProgramaVariedadProduccion']).drop_duplicates())
+    param = _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, p)
+
+    ins.update(
+        InfoSiembras=sie, InfoCamas=camas, ParametrosDinamicos=pdyn, crosswalk=crosswalk, reglas=reglas,
+        Alistamiento=raw['Alistamiento'],
+        fecha_inicio_horizonte=inicio, fecha_fin_horizonte=fin, horizonte_semanas=semanas,
+        siembras_horizonte=siembras_h, siembras_vencidas=vencidas,
+        invernaderos_finca=invernaderos_finca,
+        invernaderos_sin_orden=sorted(invs_camas - invs_orden, key=orden_natural),
+        invernaderos_orden_sin_camas=sorted(invs_orden - invs_camas, key=orden_natural),
+        parametros_resueltos=param,
+        param_lookup={(r.idTipoProgramaVariedadProduccion, r.SemanaISO, r.Invernadero): (r.CicloTotal, r.Densidad)
+                      for r in param.itertuples(index=False)},
+    )
+    return ins
+
+
+def resumen_insumos(ins):
+    """Una fila con los numeros principales de la finca (para mostrar en el notebook)."""
+    sie = ins['InfoSiembras']
+    return {
+        'FincaSector': ins['FincaSector'],
+        'Siembras (todas)': len(sie),
+        'Programadas en horizonte': len(ins['siembras_horizonte']),
+        'Programadas vencidas': len(ins['siembras_vencidas']),
+        'Inicio horizonte': ins['fecha_inicio_horizonte'].date(),
+        'Fin horizonte': ins['fecha_fin_horizonte'].date(),
+        'Semanas': ins['horizonte_semanas'],
+        'Camas': len(ins['InfoCamas']),
+        'Invernaderos en corrida': len(ins['invernaderos_finca']),
+        'Fuente orden': ins['FuenteOrden'] or 'SIN ORDEN',
+    }

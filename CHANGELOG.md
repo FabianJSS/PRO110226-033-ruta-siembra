@@ -1,5 +1,19 @@
 # Historial de versiones
 
+## 2026-11-06 — Días Luz configurable y siembras del sector PROYECCION
+- Nuevo parámetro `fuente_dias_luz`: `'sintetico'` (por defecto; aleatorio 15–19 fijo por
+  variedad, mismos valores que v3) o `'parametros'` (parámetro dinámico `Dias Luz`, con la misma
+  jerarquía de respaldos que Ciclo Total y Densidad). En modo sintético la hoja Validaciones
+  muestra un AVISO.
+- El motor toma Días Luz de los parámetros resueltos (mediana entre invernaderos por variedad ×
+  semana) para armar los grupos RF-14.
+- Las siembras PROGRAMADA del sector `PROYECCION` de la finca entran a la corrida y se les asigna
+  el sector de la corrida (`SectorOrigen` guarda el original). Ojo: si se corren dos sectores de
+  la misma finca a la vez, esas siembras entrarían en ambos.
+- Validaciones: un ERROR por parámetro faltante (Ciclo Total, Densidad, Días Luz) y variedad,
+  con las semanas afectadas en el detalle.
+- `tests/prueba_sintetica.py` prueba los dos modos de Días Luz.
+
 ## v3 — 2026-10-30 (entrega CAMPO VERDE)
 - Sin cambios de código respecto a v2: la salida de CAMPO VERDE se generó con la misma versión.
 - Validado con CAMPO VERDE: 686/686 siembras (92 variedades), 16.005.143 plantas, déficit 0,
