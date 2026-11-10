@@ -77,8 +77,7 @@ def generar_raw(hoy):
     df_orden = pd.DataFrame(orden)
     return {
         'InfoSiembras': pd.DataFrame(sie), 'InfoCamas': pd.DataFrame(camas),
-        'OrdenInvernadero_sm_rts': df_orden.iloc[0:0], 'OrdenInvernadero_pruebasf2': df_orden,
-        'OrdenInvernadero_respaldo': df_orden.iloc[0:0], 'ParametrosDinamicos': pd.DataFrame(pdyn),
+        'OrdenInvernadero': df_orden, 'ParametrosDinamicos': pd.DataFrame(pdyn),
         'Alistamiento': pd.DataFrame([{'Producto': 'POMPON', 'Estado': 1, 'Semanas': -1}]),
         'UbicacionInvernadero': pd.DataFrame(ubic_inv), 'Ubicacion': pd.DataFrame(ubic),
         'TipoProgramaVariedad': pd.DataFrame(tpv), 'VW_Semanas': pd.DataFrame(semanas),

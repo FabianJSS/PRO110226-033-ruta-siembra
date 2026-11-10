@@ -92,13 +92,6 @@ def preparar_fuentes(raw):
             sie[col] = pd.to_datetime(sie[col])
     raw['InfoSiembras'] = sie
 
-    # Orden de invernaderos: se usa la primera fuente que traiga la finca-sector, en este orden.
-    raw['_fuentes_orden'] = [
-        ('SM_RTS principal (pa_ConsultaOrdenInvernaderoModeloRutaSiembra)', raw['OrdenInvernadero_sm_rts']),
-        ('PRUEBASF2 (pa_ConsultaOrdenInvernaderoModeloRutaSiembra, respaldo)', raw['OrdenInvernadero_pruebasf2']),
-        ('PRODUCCION06 (ml_models.OrdenInvernaderoCompleto, respaldo)', raw['OrdenInvernadero_respaldo']),
-    ]
-
     # Sector de cada fila del orden de invernaderos (via UbicacionInvernaderoID).
     raw['_sector_por_ubicacion_inv'] = (
         raw['UbicacionInvernadero']
@@ -111,6 +104,9 @@ def preparar_fuentes(raw):
 # ----------------------------------------------------------------------------------------------
 # 2.1 - 2.7 Insumos de una finca-sector
 # ----------------------------------------------------------------------------------------------
+FUENTE_ORDEN = 'SM_RTS (pa_ConsultaOrdenInvernaderoModeloRutaSiembra)'
+
+
 def _orden_vigente(df, finca, sector, sector_por_ubicacion_inv):
     # La tabla de orden trae varias fincas/sectores y ordenes activos e inactivos. Se deja solo el
     # sector de la finca, los detalles activos y, si un invernadero quedo en mas de un frente, el
@@ -286,13 +282,10 @@ def preparar_finca(raw, finca_cfg, p):
     pdyn = raw['ParametrosDinamicos']
     pdyn = pdyn[(pdyn['Finca'] == finca) & (pdyn['Producto'] == producto)].copy()
 
-    # Orden de invernaderos: primera fuente que traiga la finca-sector.
-    orden, fuente_orden = pd.DataFrame(), None
-    for nombre, df in raw['_fuentes_orden']:
-        filtrado = _orden_vigente(df, finca, sector, raw['_sector_por_ubicacion_inv'])
-        if not filtrado.empty:
-            orden, fuente_orden = filtrado, nombre
-            break
+    # Orden de invernaderos: solo SM_RTS.pa_ConsultaOrdenInvernaderoModeloRutaSiembra (SERVIDOR_SM_RTS),
+    # sin respaldos. Si la finca-sector no tiene orden ahi, la validacion lo reporta como ERROR.
+    orden = _orden_vigente(raw['OrdenInvernadero'], finca, sector, raw['_sector_por_ubicacion_inv'])
+    fuente_orden = None if orden.empty else FUENTE_ORDEN
     ins.update(Orden=orden, FuenteOrden=fuente_orden)
 
     # 2.2 Crosswalk PROYECCION -> PRODUCCION

@@ -14,7 +14,6 @@ src/ruta_siembra/
     motor.py                        paso 5: cola de prioridad, frentes y MILP
     resultados.py                   paso 6: reasignación, estado semanal, cumplimiento, Excel
     salida_sql.py                   paso 7: tablas ml_models.SiembraEjecucionModelo / Detalle
-scripts/validar_fuentes.py          compara las fuentes SM_RTS entre PRODUCCIONS y PRUEBASF2
 tests/prueba_sintetica.py           prueba de punta a punta con datos inventados (sin base de datos)
 salidas/                            Excel de cada corrida (no se versiona)
 ```
@@ -23,7 +22,8 @@ salidas/                            Excel de cada corrida (no se versiona)
 
 1. Instalar dependencias: `pip install -r requirements.txt`
 2. Necesita **ODBC Driver 17 for SQL Server** y acceso con autenticación de Windows a
-   PRODUCCIONS, PRUEBASF2 y PRODUCCION06.
+   PRODUCCIONS (todas las lecturas del modelo) y PRODUCCION06 (solo escritura de la salida en
+   `ml_models`).
 3. En la celda **1. Parámetros** del notebook, ajustar `FINCAS` (Finca + Sector) y las banderas.
 4. Ejecutar todas las celdas. Si una validación falla, la corrida se detiene y deja
    `salidas/Validacion_<fecha>.xlsx` con lo que falta cargar.

@@ -55,7 +55,8 @@ def validar_finca(ins, p):
     # --- Orden de invernaderos y camas --------------------------------------------------------
     if ins['Orden'].empty:
         filas.append(_fila(ins, 'ERROR', 'Orden de invernaderos', 0,
-                           'Ninguna fuente trae orden de invernaderos para esta finca-sector'))
+                           'SM_RTS.pa_ConsultaOrdenInvernaderoModeloRutaSiembra no trae orden '
+                           'de invernaderos para esta finca-sector'))
     if camas.empty:
         filas.append(_fila(ins, 'ERROR', 'Camas', 0, 'No hay camas para esta finca-sector en InfoCamas'))
     elif not ins['Orden'].empty and not ins['invernaderos_finca']:

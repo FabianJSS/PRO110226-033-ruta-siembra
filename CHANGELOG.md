@@ -1,5 +1,13 @@
 # Historial de versiones
 
+## 2026-11-10 — Orden de invernaderos solo desde PRODUCCIONS
+- El orden de invernaderos se toma únicamente de `SM_RTS.pa_ConsultaOrdenInvernaderoModeloRutaSiembra`
+  en `SERVIDOR_SM_RTS` (PRODUCCIONS). Se quitaron los respaldos PRUEBASF2 y
+  `ml_models.OrdenInvernaderoCompleto` (PRODUCCION06). La llave en `raw` pasa a ser `OrdenInvernadero`.
+- Si la finca-sector no tiene orden en PRODUCCIONS, la validación da ERROR (ya no cae a un respaldo).
+- Todas las lecturas vienen de PRODUCCIONS. Se eliminó `scripts/validar_fuentes.py` (comparaba con
+  PRUEBASF2). PRODUCCION06 queda solo para escribir la salida en `ml_models`.
+
 ## 2026-11-06 — Días Luz configurable y siembras del sector PROYECCION
 - Nuevo parámetro `fuente_dias_luz`: `'sintetico'` (por defecto; aleatorio 15–19 fijo por
   variedad, mismos valores que v3) o `'parametros'` (parámetro dinámico `Dias Luz`, con la misma
