@@ -15,6 +15,14 @@ class Parametros:
     #       si no se da, se reparte en proporcion al area de cada frente).
     #   'TipoProducto' = 1 ciclicos (por defecto) o 2 perennes (@prmTipoProducto de los parametros dinamicos).
     #   'Productos' = lista de ClaseProducto de las siembras PROGRAMADA a ubicar (por defecto [producto]).
+    #   'Grupo' = nombre corto cuando una finca-sector se corre en varios grupos de productos sobre las
+    #       mismas camas (ej. PERENNES, DIVERSIFICADOS, CRISANTEMOS). Se corren en el orden de la lista
+    #       (RF-11) y cada grupo respeta las camas que ya tomo el anterior.
+    #   'DiasLuz' = True/False: agrupar por Dias Luz (RF-14, solo crisantemos). Por defecto True en ciclicos.
+    #   'Provisional' = True mientras la finca no tenga cargados orden de invernaderos, alistamiento,
+    #       reglas basicas o parametros. Cada dato faltante se reemplaza por uno temporal y queda como
+    #       AVISO 'PROVISIONAL' en la validacion (ver transformaciones.preparar_finca). Cuando el usuario
+    #       cargue todo, se quita la llave y la corrida vuelve a exigir los datos reales.
     fincas: list = field(default_factory=list)
     producto: str = 'POMPON'
 
@@ -22,6 +30,8 @@ class Parametros:
     # pa_ConsultaAlistamientoModeloRutaSiembra. PLACEHOLDER.
     alistamiento_semanas_provisional: dict = field(default_factory=lambda: {
         'ALSTROEMERIA': 5, 'ALSTROEMERIA CHARMELIA': 5, 'ROSE': 7, 'SPRAY ROSE': 7})
+    # Perennes sin alistamiento en la tabla ni en el diccionario de arriba (solo fincas 'Provisional').
+    alistamiento_semanas_perennes_default: int = 5
 
     # Horizonte: arranca el lunes de la semana de `fecha_corte` (None = hoy) y llega hasta la ultima
     # siembra PROGRAMADA de cada finca. Las PROGRAMADA de semanas anteriores no entran (se reportan).
@@ -37,6 +47,11 @@ class Parametros:
     frente_sin_saltos: bool = True         # el frente no salta un invernadero con cultivo anterior
     porc_min_camas_libres_para_abrir: float = 0.25
     orden_lookback: int = 0                # posiciones que el frente puede regresar (0 = nunca)
+    # Sentido de llenado de las camas dentro de cada invernadero (ciclicos):
+    #   'historico'  -> el mismo de las siembras reales de ese invernadero (1A hacia arriba, o de la ultima
+    #                   cama hacia la 1A). Evita chocar con el orden en que se libera el cultivo anterior.
+    #   'ascendente' -> siempre 1A, 1B, 2A, ... (RF-13 literal).
+    sentido_llenado: str = 'historico'
 
     # Dias Luz: de donde sale el valor por variedad.
     #   'sintetico'  -> aleatorio entre dias_luz_min y dias_luz_max, fijo por variedad (semilla). PLACEHOLDER.
@@ -56,7 +71,8 @@ class Parametros:
     incluir_r10: bool = False
 
     def etiqueta(self, finca_cfg):
-        return f"{finca_cfg['Finca']} - {finca_cfg['Sector']}"
+        base = f"{finca_cfg['Finca']} - {finca_cfg['Sector']}"
+        return f"{base} [{finca_cfg['Grupo']}]" if finca_cfg.get('Grupo') else base
 
     def productos(self, finca_cfg):
         return list(finca_cfg.get('Productos') or [self.producto])

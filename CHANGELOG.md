@@ -1,5 +1,28 @@
 # Historial de versiones
 
+## 2026-11-12 — Llenado continuo, JARDINES provisional y corrida por grupos
+- **Llenado continuo del invernadero (cíclicos).** El empaque final ya no arma bloques por variedad:
+  dentro de cada invernadero llena cama por cama por semana de siembra → Días Luz (mayor primero) →
+  variedad, sin dejar camas vacías en medio. La disponibilidad frente al cultivo anterior se mide por
+  semana (una cama que se descarta en la misma semana ISO de la siembra cuenta como disponible).
+- **Sentido de llenado por invernadero** (`sentido_llenado='historico'`): cada invernadero se llena en
+  el mismo sentido de sus siembras reales (1A hacia arriba, o de la última cama hacia la 1A). En
+  CALAFATE 16 de 17 invernaderos van de la última cama hacia la 1A. `'ascendente'` vuelve a RF-13 literal.
+- Nueva verificación **RF-13** en `Cumplimiento_Restricciones` y hoja `Llenado_Continuo` (semanas fuera
+  de orden y camas vacías en medio). CALAFATE cíclicos y CAMPO VERDE: 0 casos, sin déficit.
+- **JARDINES** (provisional): tres grupos sobre las mismas camas en el orden de RF-11 — PERENNES →
+  DIVERSIFICADOS → CRISANTEMOS (POMPON y DISBUD). `corrida.ejecutar_todas` corre las fincas en orden
+  y cada grupo respeta las camas que ya tomó el anterior (`Grupo` en la configuración de la finca).
+- **Modo `Provisional`** por finca: mientras falten datos, se usan reemplazos temporales que salen
+  como AVISO `PROVISIONAL` en la validación. Al quitar la llave se vuelven a exigir los datos reales.
+  - Orden de invernaderos: si no hay, un frente por rotación (primero los sembrados hace más tiempo).
+  - Zonas por producto: cada producto solo va a invernaderos donde ya se ha sembrado.
+  - Reglas básicas: no se exige tipo de invernadero ni luz; no se aplican ciclos consecutivos / descanso.
+  - Alistamiento: cíclicos 4 días; perennes 5 semanas (`alistamiento_semanas_perennes_default`).
+  - Parámetros: si la variedad no tiene de producción, los del invernadero PROYECCION.
+- `DiasLuz: False` por finca/grupo: sin agrupación por Días Luz (diversificados).
+- La hoja de estado semanal solo trae los invernaderos de la corrida (del grupo, si hay grupos).
+
 ## 2026-11-10 — Perennes: CALAFATE PRODUCCION PERENNES y VALMAR (rama perennes-valmar-calafate)
 - Por finca: `TipoProducto` (1 cíclicos, 2 perennes) y `Productos` (ClaseProducto de las PROGRAMADA).
 - Parámetros de perennes con `pa_ConsultaParametroDinamicoModeloRutaSiembra @prmTipoProducto=2`;
@@ -10,6 +33,13 @@
 - Perennes: sin exigencia de luz, sin agrupación por Días Luz (RF-14 es solo crisantemos) y el
   frente recorre el orden buscando camas libres (sin la regla de no saltar ni el 25% libre).
 - Parámetros: nuevo respaldo provisional "Invernadero de la finca sin orden" (antes de "Sin dato").
+- Perennes (acuerdo con el usuario, 2026-11-11): si la variedad no tiene parámetros de producción,
+  se toman los del invernadero PROYECCION (con el ID de proyección de la variedad). Queda AVISO
+  "Parametros de PROYECCION" con las variedades y en la hoja Validacion_Parametros.
+- Nueva hoja `Siembras_Real_Programado`: siembras REAL del sector + PROGRAMADA asignadas por el
+  modelo + PROGRAMADA SIN CAMA (plantas faltantes). Columnas de año/semana ISO de siembra y de
+  descarte (`AnoSiembra`, `SemSiembra`, `AnoDescarte`, `SemDescarte`), `FechaDesbotone` (REAL) y la
+  cama separada en `NroCama` y `Tabla` (A/B). Asignaciones y la salida a SQL no cambian.
 
 ## 2026-11-10 — Orden de invernaderos solo desde PRODUCCIONS
 - El orden de invernaderos se toma únicamente de `SM_RTS.pa_ConsultaOrdenInvernaderoModeloRutaSiembra`

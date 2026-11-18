@@ -23,7 +23,7 @@ def _calendario_inicial(info_siembras):
     """(Invernadero, Cama) -> [(inicio, fin)] del cultivo HISTORICO/REAL. La llave es el nombre de la
     cama como texto (idCamaInvernadero y CamaInvernaderoID son espacios de IDs distintos)."""
     calendario = {}
-    ocupadas = info_siembras[info_siembras['Origen'].isin(['HISTORICO', 'REAL'])]
+    ocupadas = info_siembras[info_siembras['Origen'].isin(['HISTORICO', 'REAL', 'MODELO'])]
     for inv, cama, f_siembra, f_desc in ocupadas[['Invernadero', 'Cama', 'FechaSiembra', 'fechaDescarte']].itertuples(index=False):
         fin = f_desc if pd.notna(f_desc) else f_siembra + timedelta(days=90)
         calendario.setdefault((str(inv), str(cama)), []).append((f_siembra, fin))
@@ -91,7 +91,12 @@ def ejecutar_motor(ins, p, verbose=True):
     W_CAMBIO_VARIEDAD = InfoCamas['Area'].sum() * 0.001  # preferencia suave de bloques por variedad
 
     InfoCamas_idx = InfoCamas.copy()
-    InfoCamas_idx['idx_zigzag'] = [indice_zigzag(n, l) for n, l in zip(InfoCamas_idx['NumeroCama'], InfoCamas_idx['Lado'])]
+    # Sentido de llenado por invernadero: ascendente (1A...) o descendente (ultima cama hacia la 1A).
+    sentido = ins.get('sentido_invernadero', {})
+    n_max = InfoCamas_idx.groupby('Invernadero')['NumeroCama'].max().to_dict()
+    InfoCamas_idx['idx_zigzag'] = [
+        indice_zigzag(n, l, n_max[inv] if sentido.get(str(inv)) == 'DESC' else None)
+        for inv, n, l in zip(InfoCamas_idx['Invernadero'], InfoCamas_idx['NumeroCama'], InfoCamas_idx['Lado'])]
     InfoCamas_idx = InfoCamas_idx.sort_values(['Invernadero', 'idx_zigzag']).reset_index(drop=True)
     orden_grupo = ins['Orden'].sort_values(['AgrupacionInvernadero', 'Orden'])
     invernaderos_validos = set(orden_grupo['Invernadero'].astype(str)) & set(InfoCamas_idx['Invernadero'].astype(str))
@@ -104,7 +109,7 @@ def ejecutar_motor(ins, p, verbose=True):
     # Racha historica de ciclos consecutivos por cama (punto de partida de R7/R8 en vivo).
     InfoSiembras['idProduccionEfectivo'] = InfoSiembras['idTipoProgramaVariedadProduccion'].fillna(
         InfoSiembras['idTipoProgramaVariedad'])
-    hist = InfoSiembras[InfoSiembras['Origen'].isin(['HISTORICO', 'REAL'])].sort_values('FechaSiembra', ascending=False)
+    hist = InfoSiembras[InfoSiembras['Origen'].isin(['HISTORICO', 'REAL', 'MODELO'])].sort_values('FechaSiembra', ascending=False)
     racha_por_cama = {}
     for (inv, cama_nombre), grupo in hist.groupby(['Invernadero', 'Cama']):
         variedades = grupo['idProduccionEfectivo'].tolist()
@@ -118,10 +123,13 @@ def ejecutar_motor(ins, p, verbose=True):
     # Compatibilidad por variedad (R3/R4/R5), una vez por variedad.
     camas_compatibles_por_variedad = {}
     for regla in reglas.to_dict('records'):
-        mask = ((InfoCamas_idx['TipoInvernadero'] == regla['TipoInvernadero']) &
-                (InfoCamas_idx['TipoCama'].isin(regla['TipoCama'])) &
+        mask = ((InfoCamas_idx['TipoCama'].isin(regla['TipoCama'])) &
                 ~((regla['Luz'] == 1) & (InfoCamas_idx['Luz'] == 0)) &
                 ~((regla['NoOrillera'] == 1) & (InfoCamas_idx['Orillera'] == 1)))
+        if regla.get('TipoInvernadero') is not None and pd.notna(regla.get('TipoInvernadero')):
+            mask &= InfoCamas_idx['TipoInvernadero'] == regla['TipoInvernadero']
+        if isinstance(regla.get('Invernaderos'), (set, frozenset)):   # zona del producto (provisional)
+            mask &= InfoCamas_idx['Invernadero'].astype(str).isin(regla['Invernaderos'])
         camas_compatibles_por_variedad[int(regla['idTipoProgramaVariedad'])] = InfoCamas_idx[mask]
 
     pares_validos, info_par = [], {}
@@ -219,7 +227,7 @@ def ejecutar_motor(ins, p, verbose=True):
 
     # Perennes: las camas se liberan por descarte de cultivos de varios anios, no por ciclos. El frente
     # recorre el orden buscando camas libres, sin la regla de no saltar ni el minimo de camas libres.
-    sin_saltos = p.frente_sin_saltos and ins.get('TipoProducto', 1) == 1
+    sin_saltos = p.frente_sin_saltos and ins.get('frente_sin_saltos', ins.get('TipoProducto', 1) == 1)
 
     camas_key_por_inv = {h:[cama_id_to_key[c] for c in camas_por_invernadero[h]['CamaInvernaderoID']] for h in invernaderos}
 
@@ -265,7 +273,7 @@ def ejecutar_motor(ins, p, verbose=True):
     def _resolver_en_invernadero(w, grupo_idx, dias_luz_grupo, h, siembras_pend, pendiente):
         pares_slice, cota_por_par = [], {}
         for i in siembras_pend:
-            for c in pares_por_siembra_inv[i].get(h, []):
+            for c in pares_por_siembra_inv.get(i, {}).get(h, []):
                 par = (i, c)
                 info = info_par[par]
                 producto = info['producto']

@@ -27,7 +27,9 @@ def preparar_salida(resultados, insumos, vw_semanas, hoy):
         t = r['tabla_asignacion']
         if t.empty:
             continue
-        siembra_id = insumos[fs]['InfoSiembras'].drop_duplicates('DetalleID').set_index('DetalleID')['SiembraID'].to_dict()
+        siembra_id = r.get('siembra_id_por_uid')
+        if siembra_id is None:
+            siembra_id = insumos[fs]['InfoSiembras'].drop_duplicates('DetalleID').set_index('DetalleID')['SiembraID'].to_dict()
         mod = t.groupby('SiembraUID').agg(idTipoProgramaVariedadProduccion=('idTipoProgramaVariedadProduccion', 'first'),
                                           FechaSiembra=('FechaSiembra', 'first')).reset_index()
         mod['FincaSector'] = fs

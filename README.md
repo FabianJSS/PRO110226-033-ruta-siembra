@@ -12,6 +12,7 @@ src/ruta_siembra/
     transformaciones.py             paso 3: filtros, crosswalk, reglas, orillera, horizonte, parámetros
     validaciones.py                 paso 4: errores que detienen la corrida y avisos
     motor.py                        paso 5: cola de prioridad, frentes y MILP
+    corrida.py                      pasos 5-6 de todas las fincas en orden (grupos sobre las mismas camas)
     resultados.py                   paso 6: reasignación, estado semanal, cumplimiento, Excel
     salida_sql.py                   paso 7: tablas ml_models.SiembraEjecucionModelo / Detalle
 tests/prueba_sintetica.py           prueba de punta a punta con datos inventados (sin base de datos)

@@ -16,6 +16,8 @@ PARAMETRO_DIAS_LUZ = {'Dias Luz': 'DiasLuz'}   # solo con Parametros.fuente_dias
 FUENTES_DIAS_LUZ = ('sintetico', 'parametros')
 FUENTE_DIAS_LUZ_SINTETICO = 'Sintetico (sin fuente real)'
 FUENTE_DIAS_LUZ_NO_APLICA = 'No aplica (RF-14: solo crisantemos)'
+INVERNADERO_PROYECCION = 'PROYECCION'
+FUENTE_PROYECCION = 'Invernadero PROYECCION'
 
 # pa_ConsultaParametroDinamicoModeloRutaSiembra @prmTipoProducto: 1 = ciclicos, 2 = perennes.
 TIPO_CICLICO, TIPO_PERENNE = 1, 2
@@ -69,8 +71,33 @@ def parse_cama(nombre_cama):
     return (int(m.group(1)), m.group(2)) if m else (None, None)
 
 
-def indice_zigzag(numero, lado):
-    return (numero - 1) * 2 + (0 if lado == 'A' else 1)
+def indice_zigzag(numero, lado, numero_max=None):
+    """Posicion de la cama en el llenado del invernadero. Con numero_max el llenado es descendente
+    (de la ultima cama hacia la 1): 90A, 90B, 89A, ..."""
+    paso = (numero - 1) if numero_max is None else (numero_max - numero)
+    return paso * 2 + (0 if lado == 'A' else 1)
+
+
+def _sentido_invernaderos(siembras, p, tipo):
+    """Invernadero -> 'ASC' (1A hacia arriba) o 'DESC' (ultima cama hacia la 1A), segun el ultimo pase
+    de siembras HISTORICO/REAL de ese invernadero. Sin historia suficiente, perennes o
+    sentido_llenado='ascendente': 'ASC'."""
+    if p.sentido_llenado != 'historico' or tipo != TIPO_CICLICO:
+        return {}
+    h = siembras[siembras['Origen'].isin(['HISTORICO', 'REAL'])][['Invernadero', 'Cama', 'FechaSiembra']].copy()
+    h['n'] = [parse_cama(c)[0] for c in h['Cama']]
+    h = h.dropna(subset=['n', 'FechaSiembra'])
+    sentido = {}
+    for inv, g in h.groupby('Invernadero'):
+        g = g.sort_values('FechaSiembra')
+        pase = (g['FechaSiembra'].diff().dt.days > 30).cumsum()   # un pase = siembras sin pausas de mas de 30 dias
+        for _, gg in reversed(list(g.groupby(pase))):
+            if gg['n'].nunique() >= 10 and gg['FechaSiembra'].nunique() > 1:
+                corr = gg['n'].astype(float).corr(gg['FechaSiembra'].rank(), method='spearman')
+                if pd.notna(corr) and abs(corr) >= 0.3:
+                    sentido[str(inv)] = 'DESC' if corr < 0 else 'ASC'
+                    break
+    return sentido
 
 
 # ----------------------------------------------------------------------------------------------
@@ -149,25 +176,52 @@ def _crosswalk(siembras, tipo_programa_variedad):
     variedades = tpv.loc[tpv['id'].isin(ids_proy), 'idVariedad'].unique()
     tpv = tpv[tpv['idVariedad'].isin(variedades)]
     proy = tpv[tpv['tipoPrograma'] == 'PROYECCION'][['id', 'idVariedad']].rename(columns={'id': 'idTipoProgramaVariedad'})
-    prod = tpv[tpv['tipoPrograma'] == 'PRODUCCION'][['idVariedad', 'id', 'densidad', 'nombreUnico']].rename(
+    prod = tpv[tpv['tipoPrograma'] == 'PRODUCCION'][['idVariedad', 'id', 'densidad', 'nombreUnico', 'ClaseProducto']].rename(
         columns={'id': 'idTipoProgramaVariedadProduccion'})
     return proy.merge(prod, on='idVariedad', how='left')
 
 
-def _reglas_basicas(crosswalk, camas, p, tipo=TIPO_CICLICO):
-    """Compatibilidad por variedad (ID de produccion). Valores sinteticos -- ver supuestos."""
-    reglas = (crosswalk[['idTipoProgramaVariedadProduccion', 'nombreUnico']].dropna().drop_duplicates()
+def _reglas_basicas(crosswalk, camas, p, tipo=TIPO_CICLICO, zonas=None):
+    """Compatibilidad por variedad (ID de produccion). Valores sinteticos -- ver supuestos.
+
+    Con `zonas` (finca 'Provisional'): cada producto solo puede ir a los invernaderos donde ya se ha
+    sembrado (zonas[producto]); no se exige tipo de invernadero ni luz (la zona ya lo implica) y no
+    se aplican ciclos consecutivos / de descanso (sin regla cargada)."""
+    reglas = (crosswalk[['idTipoProgramaVariedadProduccion', 'nombreUnico', 'ClaseProducto']]
+              .dropna(subset=['idTipoProgramaVariedadProduccion', 'nombreUnico'])
+              .drop_duplicates('idTipoProgramaVariedadProduccion')
               .rename(columns={'idTipoProgramaVariedadProduccion': 'idTipoProgramaVariedad'}).copy())
     reglas['idTipoProgramaVariedad'] = reglas['idTipoProgramaVariedad'].astype(int)
-    reglas['TipoInvernadero'] = p.tipo_invernadero_requerido
+    provisional = zonas is not None
+    reglas['TipoInvernadero'] = None if provisional else p.tipo_invernadero_requerido
     tipos_cama = tuple(camas['TipoCama'].dropna().unique())  # POMPON: cualquier tipo de cama de la finca
     reglas['TipoCama'] = [tipos_cama] * len(reglas)
-    reglas['Luz'] = 1 if tipo == TIPO_CICLICO else 0  # PLACEHOLDER: los perennes no requieren luz
+    reglas['Luz'] = 1 if (tipo == TIPO_CICLICO and not provisional) else 0  # PLACEHOLDER: perennes sin luz
+    reglas['Invernaderos'] = [zonas.get(prod) if provisional else None for prod in reglas['ClaseProducto']]
     no_orillera = {v.upper() for v in p.variedades_no_orillera}
     reglas['NoOrillera'] = reglas['nombreUnico'].str.upper().isin(no_orillera).astype(int)
-    reglas['CiclosConsecutivos'] = p.ciclos_consecutivos  # PLACEHOLDER
-    reglas['CiclosDescanso'] = p.ciclos_descanso          # PLACEHOLDER
+    reglas['CiclosConsecutivos'] = None if provisional else p.ciclos_consecutivos  # PLACEHOLDER
+    reglas['CiclosDescanso'] = None if provisional else p.ciclos_descanso          # PLACEHOLDER
     return reglas.reset_index(drop=True)
+
+
+def _zonas_por_historia(siembras):
+    """Producto -> invernaderos (texto) donde tiene siembras HISTORICO/REAL. PROVISIONAL: reemplaza
+    la asignacion de productos a invernaderos (RF-17) mientras no este cargada."""
+    h = siembras[siembras['Origen'].isin(['HISTORICO', 'REAL'])]
+    return {prod: frozenset(g.astype(str)) for prod, g in h.groupby('ClaseProducto')['Invernadero']}
+
+
+def _orden_provisional(siembras, camas, finca):
+    """Orden de invernaderos PROVISIONAL (finca sin orden cargado): un solo frente, por rotacion --
+    primero los invernaderos sembrados hace mas tiempo; al final los que no tienen siembras."""
+    h = siembras[siembras['Origen'].isin(['HISTORICO', 'REAL'])]
+    ultima = h.groupby(h['Invernadero'].astype(str))['FechaSiembra'].max().to_dict()
+    invs = list(pd.unique(camas['Invernadero']))
+    invs.sort(key=lambda i: (ultima.get(str(i)) is None, ultima.get(str(i), pd.Timestamp.max), orden_natural(i)))
+    return pd.DataFrame({'Finca': finca, 'Invernadero': invs, 'AgrupacionInvernadero': 'PROVISIONAL',
+                         'Orden': range(1, len(invs) + 1), 'OrdenInvernaderoDetalleEstado': True,
+                         'OrdenInvernaderoEstado': True})
 
 
 def _marcar_orillera(camas):
@@ -190,7 +244,8 @@ def _dias_luz_sintetico(id_prod, p):
     return int(np.random.default_rng([p.semilla, int(id_prod)]).integers(p.dias_luz_min, p.dias_luz_max + 1))
 
 
-def _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, p, tipo=TIPO_CICLICO):
+def _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, p, tipo=TIPO_CICLICO,
+                         dias_luz=None, usar_proyeccion=None):
     """Ciclo Total, Densidad y Dias Luz para cada variedad x semana x invernadero con orden.
 
     Dias Luz sale de parametros dinamicos o es sintetico segun p.fuente_dias_luz.
@@ -198,10 +253,12 @@ def _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, p, 
     Jerarquia (se usa la primera con dato y queda anotada en Fuente...):
     1. Exacto  2. Misma semana, otro invernadero (mediana)  3. Mismo invernadero, otra semana
     4. Otro invernadero, otra semana  5. Invernadero de la finca sin orden (provisional)
-    6. Solo Densidad: catalogo de variedades.
+    6. Solo perennes: invernadero PROYECCION  7. Solo Densidad: catalogo de variedades.
     """
     rangos = defaultdict(list)  # (id_prod, invernadero, parametro) -> [(s_ini, s_fin, valor)]
-    requeridos = parametros_requeridos(p, tipo)
+    dias_luz = (tipo == TIPO_CICLICO) if dias_luz is None else dias_luz
+    usar_proyeccion = (tipo != TIPO_CICLICO) if usar_proyeccion is None else usar_proyeccion
+    requeridos = parametros_requeridos(p, TIPO_CICLICO if dias_luz else TIPO_PERENNE)
     sel =pdyn[pdyn['ParametroDinamico'].isin(requeridos)]
     for idp, inv, prm, s_ini, s_fin, valor in sel[['idTipoProgramaVariedad', 'Invernadero', 'ParametroDinamico',
                                                     'SemanaInicial', 'SemanaFinal', 'Valor']].itertuples(index=False):
@@ -212,6 +269,9 @@ def _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, p, 
     cat = crosswalk.dropna(subset=['idTipoProgramaVariedadProduccion', 'densidad']).drop_duplicates(
         'idTipoProgramaVariedadProduccion')
     densidad_catalogo = dict(zip(cat['idTipoProgramaVariedadProduccion'].astype(int), cat['densidad']))
+    proy_por_prod = defaultdict(list)  # ID de produccion -> IDs de proyeccion de la misma variedad
+    for id_proy, id_prod in crosswalk[['idTipoProgramaVariedad', 'idTipoProgramaVariedadProduccion']].dropna().itertuples(index=False):
+        proy_por_prod[int(id_prod)].append(int(id_proy))
 
     def en_semana(rs, semana):
         for s_ini, s_fin, valor in rs:
@@ -245,7 +305,8 @@ def _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, p, 
             dist, _, valor, o = min(otros)
             return valor, 'Otro invernadero, otra semana', f'invernadero {o}, a {dist} semanas'
         # 5. Misma variedad en invernaderos de la finca que no estan en el orden (provisional).
-        fuera = [o for (i_, o, prm_) in rangos if i_ == id_prod and prm_ == prm and o not in invernaderos_finca]
+        fuera = [o for (i_, o, prm_) in rangos if i_ == id_prod and prm_ == prm
+                 and o not in invernaderos_finca and o != INVERNADERO_PROYECCION]
         misma_fuera = [v for o in fuera for v in [en_semana(rangos[(id_prod, o, prm)], semana)] if v is not None]
         if misma_fuera:
             return (float(np.median(misma_fuera)), 'Invernadero de la finca sin orden',
@@ -256,6 +317,17 @@ def _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, p, 
             vals = [c[1] for c in cerca_fuera if c[0] == dist]
             return (float(np.median(vals)), 'Invernadero de la finca sin orden',
                     f'mediana de {len(vals)} invernaderos, a {dist} semanas')
+        # 6. Sin parametros de produccion: invernadero PROYECCION (perennes, acuerdo con el usuario; y
+        #    fincas 'Provisional'). Ahi los parametros vienen con el ID de proyeccion de la variedad.
+        if usar_proyeccion:
+            for id_p in proy_por_prod.get(id_prod, []) + [id_prod]:
+                rs = rangos.get((id_p, INVERNADERO_PROYECCION, prm), [])
+                v = en_semana(rs, semana)
+                if v is not None:
+                    return v, FUENTE_PROYECCION, f'ID {id_p}, misma semana'
+                cerca = mas_cercano(rs, semana)
+                if cerca:
+                    return cerca[1], FUENTE_PROYECCION, f'ID {id_p}, a {cerca[0]} semanas'
         if prm == 'Densidad' and id_prod in densidad_catalogo:
             return float(densidad_catalogo[id_prod]), 'Catalogo de variedades', 'VW_TipoProgramaVariedad'
         return None, 'Sin dato', ''
@@ -272,7 +344,7 @@ def _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, p, 
             [f'{x}{c}' for c in requeridos.values() for x in ('', 'Fuente', 'Detalle')])
     res = pd.DataFrame(filas, columns=cols)
 
-    if tipo != TIPO_CICLICO:  # RF-14: la agrupacion por Dias Luz es solo de crisantemos -> un solo grupo
+    if not dias_luz:  # RF-14: la agrupacion por Dias Luz es solo de crisantemos -> un solo grupo
         res['DiasLuz'] = 0.0
         res['FuenteDiasLuz'] = FUENTE_DIAS_LUZ_NO_APLICA
         res['DetalleDiasLuz'] = ''
@@ -283,7 +355,7 @@ def _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, p, 
     return res
 
 
-def _alistamiento_por_producto(alistamiento, productos, tipo, p):
+def _alistamiento_por_producto(alistamiento, productos, tipo, p, provisional=False):
     """Producto -> (dias de alistamiento antes de la siembra, fuente). dias = None si no hay dato.
 
     Ciclicos: dias_alistamiento_manual (pedido por negocio; la tabla solo se exige vigente).
@@ -300,6 +372,8 @@ def _alistamiento_por_producto(alistamiento, productos, tipo, p):
             res[prod] = (int(semanas_tabla[prod] * 7), 'Tabla Alistamiento')
         elif prod in p.alistamiento_semanas_provisional:
             res[prod] = (int(p.alistamiento_semanas_provisional[prod] * 7), 'Provisional')
+        elif provisional:
+            res[prod] = (int(p.alistamiento_semanas_perennes_default * 7), 'Provisional')
         else:
             res[prod] = (None, 'Sin dato')
     return res
@@ -309,9 +383,13 @@ def preparar_finca(raw, finca_cfg, p):
     """Construye todos los insumos de una finca-sector. No valida: solo transforma y anota avisos."""
     finca, sector = finca_cfg['Finca'], finca_cfg['Sector']
     productos, tipo = p.productos(finca_cfg), p.tipo_producto(finca_cfg)
+    provisional = bool(finca_cfg.get('Provisional', False))
+    aplica_dias_luz = bool(finca_cfg.get('DiasLuz', tipo == TIPO_CICLICO))
     ins = {'Finca': finca, 'Sector': sector, 'FincaSector': p.etiqueta(finca_cfg),
-           'Productos': productos, 'TipoProducto': tipo,
-           'camas_semana_por_frente': finca_cfg.get('CamasSemanaPorFrente', {}), 'avisos': []}
+           'Productos': productos, 'TipoProducto': tipo, 'provisional': provisional,
+           'aplica_dias_luz': aplica_dias_luz, 'frente_sin_saltos': tipo == TIPO_CICLICO and not provisional,
+           'camas_semana_por_frente': finca_cfg.get('CamasSemanaPorFrente', {}), 'avisos': [],
+           'provisionales': []}   # datos temporales usados (salen como AVISO 'PROVISIONAL')
 
     # 2.1 Filtro de finca-sector y producto. El producto solo filtra las PROGRAMADA: las HISTORICO/REAL
     # de cualquier producto del sector se dejan porque ocupan camas (en perennes, por anios).
@@ -340,22 +418,48 @@ def preparar_finca(raw, finca_cfg, p):
     pdyn = raw['ParametrosDinamicos']
     pdyn = pdyn[(pdyn['Finca'] == finca) & pdyn['Producto'].isin(productos) & (pdyn['TipoProducto'] == tipo)].copy()
 
-    ins['alistamiento'] = _alistamiento_por_producto(raw['Alistamiento'], productos, tipo, p)
+    ins['alistamiento'] = _alistamiento_por_producto(raw['Alistamiento'], productos, tipo, p, provisional)
 
     # Orden de invernaderos: solo SM_RTS.pa_ConsultaOrdenInvernaderoModeloRutaSiembra (SERVIDOR_SM_RTS),
     # sin respaldos. Si la finca-sector no tiene orden ahi, la validacion lo reporta como ERROR.
     orden = _orden_vigente(raw['OrdenInvernadero'], finca, sector, raw['_sector_por_ubicacion_inv'])
     fuente_orden = None if orden.empty else FUENTE_ORDEN
+    if orden.empty and provisional and not camas.empty:
+        hist_sector = sie[sie['Sector'] == sector] if 'Sector' in sie.columns else sie
+        orden, fuente_orden = _orden_provisional(hist_sector, camas, finca), 'PROVISIONAL (rotacion por ultima siembra)'
+        ins['provisionales'].append(
+            f"Orden de invernaderos: no hay orden cargado; se usa un frente provisional con {len(orden)} "
+            f"invernaderos por rotacion (primero los sembrados hace mas tiempo)")
     ins.update(Orden=orden, FuenteOrden=fuente_orden)
 
     # 2.2 Crosswalk PROYECCION -> PRODUCCION
     crosswalk = _crosswalk(sie, raw['TipoProgramaVariedad'])
     sie = sie.merge(crosswalk[['idTipoProgramaVariedad', 'idTipoProgramaVariedadProduccion', 'densidad', 'nombreUnico']],
                     on='idTipoProgramaVariedad', how='left')
+    # Nombre de variedad tambien para HISTORICO/REAL (el crosswalk solo cubre las PROGRAMADA).
+    nombre_por_id = raw['TipoProgramaVariedad'].drop_duplicates('id').set_index('id')['nombreUnico']
+    sie['nombreUnico'] = sie['nombreUnico'].fillna(sie['idTipoProgramaVariedad'].map(nombre_por_id))
 
     # 2.3 Reglas basicas por variedad (sinteticas) y 2.4 orillera
-    reglas = _reglas_basicas(crosswalk, camas, p, tipo)
+    zonas = None
+    if provisional:
+        hist_sector = sie[sie['Sector'] == sector] if 'Sector' in sie.columns else sie
+        zonas = _zonas_por_historia(hist_sector)
+        sin_zona = [x for x in productos if x not in zonas]
+        ins['provisionales'].append(
+            'Zonas por producto: sin asignacion de productos a invernaderos cargada; cada producto solo va a '
+            'invernaderos donde ya se ha sembrado' + (f". Sin historia (cualquier invernadero): {sin_zona}" if sin_zona else ''))
+        ins['provisionales'].append('Reglas basicas: no se exige tipo de invernadero ni luz, y no se aplican '
+                                    'ciclos consecutivos / de descanso (sin regla cargada)')
+    reglas = _reglas_basicas(crosswalk, camas, p, tipo, zonas)
     camas = _marcar_orillera(camas)
+
+    # Sentido de llenado de cada invernadero, segun sus siembras reales
+    ins['sentido_invernadero'] = _sentido_invernaderos(sie, p, tipo)
+    desc = sorted((i for i, v in ins['sentido_invernadero'].items() if v == 'DESC'), key=orden_natural)
+    if desc:
+        ins['avisos'].append(f"{len(desc)} invernaderos se llenan de la ultima cama hacia la 1A, como en sus "
+                             f"siembras reales: {desc}")
 
     # 2.5 Horizonte: de la semana actual a la ultima siembra PROGRAMADA de la finca
     inicio = lunes_de_semana(p.hoy())
@@ -378,7 +482,8 @@ def preparar_finca(raw, finca_cfg, p):
     invernaderos_finca = sorted(invs_camas & invs_orden, key=orden_natural)
     combinaciones = (siembras_h[['idTipoProgramaVariedadProduccion', 'nombreUnico', 'SemanaISO']]
                      .dropna(subset=['idTipoProgramaVariedadProduccion']).drop_duplicates())
-    param = _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, p, tipo)
+    param = _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, p, tipo,
+                                 dias_luz=aplica_dias_luz, usar_proyeccion=(tipo != TIPO_CICLICO) or provisional)
 
     ins.update(
         InfoSiembras=sie, InfoCamas=camas, ParametrosDinamicos=pdyn, crosswalk=crosswalk, reglas=reglas,
@@ -410,3 +515,22 @@ def resumen_insumos(ins):
         'Invernaderos en corrida': len(ins['invernaderos_finca']),
         'Fuente orden': ins['FuenteOrden'] or 'SIN ORDEN',
     }
+
+
+def agregar_ocupacion_modelo(ins, tabla):
+    """Suma a los insumos las camas que ya tomo un grupo anterior de la misma finca-sector (RF-11:
+    perennes -> diversificados -> crisantemos). Quedan como siembras de Origen 'MODELO': ocupan la cama
+    desde el inicio del alistamiento hasta el fin de ocupacion."""
+    if tabla is None or len(tabla) == 0:
+        return ins
+    extra = pd.DataFrame({
+        'Origen': 'MODELO', 'Finca': tabla['Finca'].values, 'Sector': tabla['Sector'].values,
+        'Invernadero': tabla['Invernadero'].values, 'Cama': tabla['Cama'].values,
+        'FechaSiembra': pd.to_datetime(tabla['FechaInicioAlistamiento']).values,
+        'fechaDescarte': pd.to_datetime(tabla['FechaFinOcupacion']).values,
+        'idTipoProgramaVariedad': tabla['idTipoProgramaVariedadProduccion'].values,
+        'idTipoProgramaVariedadProduccion': tabla['idTipoProgramaVariedadProduccion'].values,
+        'nombreUnico': tabla['Variedad'].values,
+    })
+    ins['InfoSiembras'] = pd.concat([ins['InfoSiembras'], extra], ignore_index=True)
+    return ins

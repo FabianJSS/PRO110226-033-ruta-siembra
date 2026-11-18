@@ -13,11 +13,85 @@ COLS_ASIGNACION = [
 ]
 
 HOJAS_EXCEL = [
-    'Resumen_Corrida', 'Validaciones', 'Validacion_Parametros', 'Frente_por_Semana', 'Asignaciones',
+    'Resumen_Corrida', 'Validaciones', 'Validacion_Parametros', 'Siembras_Real_Programado',
+    'Frente_por_Semana', 'Asignaciones',
     'Validacion_Capacidad', 'Alertas_Insuficiencia', 'Resumen_Invernadero', 'Resultado_Grupos_DiasLuz',
     'Estado_Semanal_Camas', 'Estado_Semanal_Largo', 'Cumplimiento_Restricciones', 'Dias_Entre_Siembras',
-    'Alertas_Reasignacion',
+    'Llenado_Continuo', 'Alertas_Reasignacion',
 ]
+
+
+MAX_FILAS_EXCEL = 1_000_000   # una hoja de Excel admite 1.048.576 filas
+
+COLS_REAL_PROGRAMADO = [
+    'Origen', 'Finca', 'Sector', 'Invernadero', 'Cama', 'NroCama', 'Tabla', 'Producto', 'Variedad',
+    'idTipoProgramaVariedad', 'ProgramacionSiembraID', 'SiembraID', 'FechaInicioAlistamiento',
+    'FechaSiembra', 'AnoSiembra', 'SemSiembra', 'FechaDesbotone', 'FechaDescarte', 'AnoDescarte', 'SemDescarte',
+    'Plantas', 'OcupacionM2', 'PorcentajeOcupacionCama',
+]
+
+
+def _ano_sem_iso(fechas):
+    """Anio y semana ISO (ej. 1 y 2 de enero de 2027 -> 2026, semana 53)."""
+    f = pd.to_datetime(pd.Series(fechas))
+    iso = f.dt.isocalendar()
+    return iso['year'].astype('Int64').values, iso['week'].astype('Int64').values
+
+
+def _siembras_real_programado(ins, m, tabla):
+    """Una sola tabla para revisar: siembras REAL del sector + PROGRAMADA asignadas por el modelo
+    (y las PROGRAMADA que quedaron sin cama, con las plantas faltantes)."""
+    from .transformaciones import orden_natural, parse_cama
+
+    sie = ins['InfoSiembras']
+    real = sie[sie['Origen'] == 'REAL']
+    partes = [pd.DataFrame({
+        'Origen': 'REAL', 'Finca': real['Finca'], 'Sector': real.get('Sector', ins['Sector']),
+        'Invernadero': real['Invernadero'],
+        'Cama': real['Cama'], 'Producto': real['ClaseProducto'], 'Variedad': real['nombreUnico'],
+        'idTipoProgramaVariedad': real['idTipoProgramaVariedad'],
+        'ProgramacionSiembraID': real.get('ProgramacionSiembraID'), 'SiembraID': real.get('SiembraID'),
+        'FechaInicioAlistamiento': pd.NaT, 'FechaSiembra': real['FechaSiembra'],
+        'FechaDesbotone': pd.to_datetime(real['fechaDesbotone']) if 'fechaDesbotone' in real else pd.NaT,
+        'FechaDescarte': real['fechaDescarte'], 'Plantas': real['numeroPlantasReales'],
+        'OcupacionM2': real.get('areaOcupacionPlantas'), 'PorcentajeOcupacionCama': None,
+    })]
+
+    producto_por_uid = {i: s.get('ClaseProducto') for i, s in m['siembras_dict'].items()}
+    if not tabla.empty:
+        partes.append(pd.DataFrame({
+            'Origen': 'PROGRAMADA (modelo)', 'Finca': tabla['Finca'], 'Sector': tabla['Sector'],
+            'Invernadero': tabla['Invernadero'], 'Cama': tabla['Cama'],
+            'Producto': tabla['SiembraUID'].map(producto_por_uid), 'Variedad': tabla['Variedad'],
+            'idTipoProgramaVariedad': tabla['idTipoProgramaVariedadProduccion'],
+            'ProgramacionSiembraID': tabla['ProgramacionSiembraID'], 'SiembraID': None,
+            'FechaInicioAlistamiento': tabla['FechaInicioAlistamiento'], 'FechaSiembra': tabla['FechaSiembra'],
+            'FechaDesbotone': pd.NaT, 'FechaDescarte': tabla['FechaFinOcupacion'], 'Plantas': tabla['PlantasAsignadas'],
+            'OcupacionM2': tabla['OcupacionM2'], 'PorcentajeOcupacionCama': tabla['PorcentajeOcupacionCama'],
+        }))
+
+    sin_cama = [(i, s, d) for i, s in m['siembras_dict'].items()
+                for d in [m['deficits_finales'].get(i, s['numeroPlantasReales'])] if d and d > 0.5]
+    if sin_cama:
+        partes.append(pd.DataFrame([{
+            'Origen': 'PROGRAMADA SIN CAMA', 'Finca': ins['Finca'], 'Sector': ins['Sector'],
+            'Producto': s.get('ClaseProducto'), 'Variedad': s.get('nombreUnico'),
+            'idTipoProgramaVariedad': s.get('idTipoProgramaVariedadProduccion'),
+            'ProgramacionSiembraID': s.get('ProgramacionSiembraID'), 'FechaSiembra': s['FechaSiembra'],
+            'Plantas': round(d),
+        } for i, s, d in sin_cama]))
+
+    df = pd.concat(partes, ignore_index=True).reindex(columns=COLS_REAL_PROGRAMADO)
+    for col in ('FechaInicioAlistamiento', 'FechaSiembra', 'FechaDesbotone', 'FechaDescarte'):
+        df[col] = pd.to_datetime(df[col])
+    df['AnoSiembra'], df['SemSiembra'] = _ano_sem_iso(df['FechaSiembra'])
+    df['AnoDescarte'], df['SemDescarte'] = _ano_sem_iso(df['FechaDescarte'])
+    partes_cama = df['Cama'].apply(lambda c: parse_cama(c) if pd.notna(c) else (None, None))
+    df['NroCama'] = pd.array([x[0] for x in partes_cama], dtype='Int64')
+    df['Tabla'] = [x[1] for x in partes_cama]
+    df['_inv'] = df['Invernadero'].apply(lambda v: orden_natural(v) if pd.notna(v) else (2, 0, ''))
+    df = df.sort_values(['_inv', 'NroCama', 'Tabla', 'FechaSiembra'], kind='stable', na_position='last')
+    return df.drop(columns='_inv').reset_index(drop=True)
 
 
 def _alertas_insuficiencia(m):
@@ -34,10 +108,20 @@ def _alertas_insuficiencia(m):
                                         'PlantasSinAsignar', 'CamasDe36m2Faltantes'])
 
 
+def _lunes(fecha):
+    fecha = pd.Timestamp(fecha).normalize()
+    return fecha - pd.Timedelta(days=fecha.weekday())
+
+
 def _reasignar_por_bloque(tabla, m):
-    """No vuelve a resolver el MILP: toma el area ya decidida por siembra x invernadero y la empaca en
-    zonas contiguas del zigzag (la variedad que aparece primero se queda con el frente), respetando
-    la ocupacion HISTORICA real."""
+    """No vuelve a resolver el MILP: toma el area ya decidida por siembra x invernadero y la empaca
+    en el zigzag del invernadero (1A, 1B, 2A, ...) sin dejar camas vacias en medio.
+
+    Orden de llenado dentro del invernadero: semana de siembra -> Dias Luz (mayor primero) -> variedad.
+    Cada siembra toma la primera cama disponible. La disponibilidad frente al cultivo anterior
+    (HISTORICO/REAL) se mide por semana: una cama cuyo descarte cae en la misma semana ISO de la
+    siembra cuenta como disponible (el programa es semanal; el descarte dia a dia de cada cama no
+    debe partir el invernadero en mosaico)."""
     if tabla.empty:
         return pd.DataFrame(columns=COLS_ASIGNACION), pd.DataFrame(
             columns=['SiembraUID', 'Invernadero', 'Variedad', 'AreaSinReasignar'])
@@ -49,9 +133,9 @@ def _reasignar_por_bloque(tabla, m):
         FechaInicioAlistamiento=('FechaInicioAlistamiento', 'first'), FechaFinOcupacion=('FechaFinOcupacion', 'first'),
         AreaNecesaria=('OcupacionM2', 'sum'), PlantasTotales=('PlantasAsignadas', 'sum'),
     ).reset_index()
-    orden_var = (compromisos.groupby(['Invernadero', 'Variedad'])
-                 .agg(PrimerInicio=('FechaSiembra', 'min'), AreaTotal=('AreaNecesaria', 'sum')).reset_index()
-                 .sort_values(['Invernadero', 'PrimerInicio', 'AreaTotal'], ascending=[True, True, False]))
+    compromisos['_semana'] = compromisos['FechaSiembra'].apply(_lunes)
+    compromisos = compromisos.sort_values(['_semana', 'DiasLuz', 'Variedad', 'FechaSiembra', 'SiembraUID'],
+                                          ascending=[True, False, True, True, True], kind='stable')
 
     cama_nombre = dict(zip(m['InfoCamas_idx']['CamaInvernaderoID'], m['InfoCamas_idx']['Cama']))
     reasignaciones, alertas = [], []
@@ -59,47 +143,86 @@ def _reasignar_por_bloque(tabla, m):
         camas_df = m['camas_por_invernadero'][h].sort_values('idx_zigzag')
         camas_h = camas_df['CamaInvernaderoID'].tolist()
         areas_h = camas_df.set_index('CamaInvernaderoID')['Area'].to_dict()
-        ocupacion = defaultdict(list)  # cama_id -> [(ini, fin, area)]
+        # cama_id -> [(ini, fin, area, semana_de_liberacion)]; semana_de_liberacion solo para HISTORICO/REAL
+        ocupacion = defaultdict(list)
         for cid in camas_h:
             for (ini, fin) in m['calendario_camas'].get(m['cama_id_to_key'].get(cid), []):
-                ocupacion[cid].append((ini, fin, areas_h[cid]))
+                ocupacion[cid].append((ini, fin, areas_h[cid], _lunes(fin)))
 
-        for variedad in orden_var.loc[orden_var['Invernadero'] == h, 'Variedad']:
-            comp_var = compromisos[(compromisos['Invernadero'] == h) &
-                                   (compromisos['Variedad'] == variedad)].sort_values('FechaSiembra')
-            for c in comp_var.to_dict('records'):
-                densidad = c['PlantasTotales'] / c['AreaNecesaria'] if c['AreaNecesaria'] > 0 else 0
-                restante, pos = c['AreaNecesaria'], 0
-                while restante > 1e-6 and pos < len(camas_h):
-                    cid = camas_h[pos]
-                    area_cama = areas_h[cid]
-                    ocupado = sum(a for (i2, f2, a) in ocupacion[cid]
-                                  if c['FechaSiembra'] < f2 and i2 < c['FechaFinOcupacion'])
-                    libre = max(0.0, area_cama - ocupado)
-                    if libre <= 1e-6:
-                        pos += 1
+        for c in compromisos[compromisos['Invernadero'] == h].to_dict('records'):
+            densidad = c['PlantasTotales'] / c['AreaNecesaria'] if c['AreaNecesaria'] > 0 else 0
+            restante, pos = c['AreaNecesaria'], 0
+            while restante > 1e-6 and pos < len(camas_h):
+                cid = camas_h[pos]
+                area_cama = areas_h[cid]
+                ocupado = 0.0
+                for (i2, f2, a, sem_lib) in ocupacion[cid]:
+                    if i2 >= c['FechaFinOcupacion']:
                         continue
-                    usar = min(restante, libre)
-                    ocupacion[cid].append((c['FechaSiembra'], c['FechaFinOcupacion'], usar))
-                    reasignaciones.append({
-                        'SiembraUID': c['SiembraUID'], 'ProgramacionSiembraID': c['ProgramacionSiembraID'],
-                        'DetalleID': c['DetalleID'], 'Finca': c['Finca'], 'Sector': c['Sector'], 'Invernadero': h,
-                        'Cama': cama_nombre[cid], 'idCamaInvernadero': cid,
-                        'idTipoProgramaVariedadProduccion': c['idTipoProgramaVariedadProduccion'],
-                        'Variedad': variedad, 'DiasLuz': c['DiasLuz'], 'SemanaIdx': c['SemanaIdx'],
-                        'FechaSiembra': c['FechaSiembra'], 'FechaInicioAlistamiento': c['FechaInicioAlistamiento'],
-                        'FechaFinOcupacion': c['FechaFinOcupacion'], 'PlantasAsignadas': round(usar * densidad),
-                        'CapacidadCama': round(area_cama * densidad, 1),
-                        'PorcentajeOcupacionCama': round(usar / area_cama, 3), 'OcupacionM2': round(usar, 2),
-                    })
-                    restante -= usar
-                    if restante > 1e-6:
-                        pos += 1
+                    # cultivo anterior: bloquea si se descarta en una semana posterior a la de siembra;
+                    # asignacion del modelo: bloquea si se cruza en fechas.
+                    if (sem_lib > c['_semana']) if sem_lib is not None else (c['FechaSiembra'] < f2):
+                        ocupado += a
+                libre = max(0.0, area_cama - ocupado)
+                if libre <= 1e-6:
+                    pos += 1
+                    continue
+                usar = min(restante, libre)
+                ocupacion[cid].append((c['FechaSiembra'], c['FechaFinOcupacion'], usar, None))
+                reasignaciones.append({
+                    'SiembraUID': c['SiembraUID'], 'ProgramacionSiembraID': c['ProgramacionSiembraID'],
+                    'DetalleID': c['DetalleID'], 'Finca': c['Finca'], 'Sector': c['Sector'], 'Invernadero': h,
+                    'Cama': cama_nombre[cid], 'idCamaInvernadero': cid,
+                    'idTipoProgramaVariedadProduccion': c['idTipoProgramaVariedadProduccion'],
+                    'Variedad': c['Variedad'], 'DiasLuz': c['DiasLuz'], 'SemanaIdx': c['SemanaIdx'],
+                    'FechaSiembra': c['FechaSiembra'], 'FechaInicioAlistamiento': c['FechaInicioAlistamiento'],
+                    'FechaFinOcupacion': c['FechaFinOcupacion'], 'PlantasAsignadas': round(usar * densidad),
+                    'CapacidadCama': round(area_cama * densidad, 1),
+                    'PorcentajeOcupacionCama': round(usar / area_cama, 3), 'OcupacionM2': round(usar, 2),
+                })
+                restante -= usar
                 if restante > 1e-6:
-                    alertas.append({'SiembraUID': c['SiembraUID'], 'Invernadero': h, 'Variedad': variedad,
-                                    'AreaSinReasignar': round(restante, 2)})
+                    pos += 1
+            if restante > 1e-6:
+                alertas.append({'SiembraUID': c['SiembraUID'], 'Invernadero': h, 'Variedad': c['Variedad'],
+                                'AreaSinReasignar': round(restante, 2)})
     return (pd.DataFrame(reasignaciones, columns=COLS_ASIGNACION),
             pd.DataFrame(alertas, columns=['SiembraUID', 'Invernadero', 'Variedad', 'AreaSinReasignar']))
+
+
+def _llenado_continuo(m, tabla):
+    """Revisa el llenado de cada invernadero en zigzag. Devuelve una fila por problema:
+    - 'Semana fuera de orden': la cama se siembra en una semana anterior a la de una cama previa.
+    - 'Cama vacia en medio': cama sin siembra del modelo, libre de cultivo anterior, antes de la
+      ultima cama sembrada del invernadero."""
+    cols = ['Invernadero', 'Cama', 'PosicionZigzag', 'Problema', 'Detalle']
+    if tabla.empty:
+        return pd.DataFrame(columns=cols)
+    primera = tabla.assign(_sem=tabla['FechaSiembra'].apply(_lunes)).groupby('idCamaInvernadero')['_sem'].min().to_dict()
+    filas = []
+    for h in m['invernaderos']:
+        camas_df = m['camas_por_invernadero'][h].sort_values('idx_zigzag')
+        ids, nombres = camas_df['CamaInvernaderoID'].tolist(), camas_df['Cama'].astype(str).tolist()
+        usadas = [k for k, cid in enumerate(ids) if cid in primera]
+        if not usadas:
+            continue
+        ultima_semana = max(primera[ids[k]] for k in usadas)
+        max_prev = None
+        for k in range(usadas[-1] + 1):
+            cid = ids[k]
+            if cid in primera:
+                if max_prev is not None and primera[cid] < max_prev:
+                    filas.append({'Invernadero': h, 'Cama': nombres[k], 'PosicionZigzag': k,
+                                  'Problema': 'Semana fuera de orden',
+                                  'Detalle': f"semana {primera[cid].date()} despues de una cama de {max_prev.date()}"})
+                max_prev = primera[cid] if max_prev is None else max(max_prev, primera[cid])
+            else:
+                hist = m['calendario_camas'].get(m['cama_id_to_key'].get(cid), [])
+                if not any(_lunes(fin) > ultima_semana for (_, fin) in hist):
+                    filas.append({'Invernadero': h, 'Cama': nombres[k], 'PosicionZigzag': k,
+                                  'Problema': 'Cama vacia en medio',
+                                  'Detalle': f"libre de cultivo anterior y sin siembra hasta {ultima_semana.date()}"})
+    return pd.DataFrame(filas, columns=cols)
 
 
 def _estado_semanal(ins, m, tabla):
@@ -118,8 +241,16 @@ def _estado_semanal(ins, m, tabla):
                 return var
         return None
 
+    # Camas que se reportan: las de los invernaderos de la corrida (con orden). Si la finca-sector se
+    # corre por grupos de productos, solo los invernaderos donde este grupo asigno algo.
+    camas_estado = ins['InfoCamas']
+    invs_corrida = {str(h) for h in m['invernaderos']}
+    if '[' in ins['FincaSector']:
+        invs_corrida = set(tabla['Invernadero'].astype(str))
+    camas_estado = camas_estado[camas_estado['Invernadero'].astype(str).isin(invs_corrida)]
+
     registros = []
-    for cid, inv, cama in ins['InfoCamas'][['CamaInvernaderoID', 'Invernadero', 'Cama']].itertuples(index=False):
+    for cid, inv, cama in camas_estado[['CamaInvernaderoID', 'Invernadero', 'Cama']].itertuples(index=False):
         hist = m['calendario_camas'].get((str(inv), str(cama)), [])
         for idx, ini_s in enumerate(semanas):
             fin_s = ini_s + timedelta(weeks=1)
@@ -196,6 +327,11 @@ def _cumplimiento(m, tabla, capacidad, p):
     filas.append({'Restriccion': 'R9', 'Descripcion': 'Orden zigzag: no se usa una cama sin haber usado la anterior',
                   'Cumple': 'SI' if not r9 else 'NO', 'Excepciones': len(r9),
                   'Detalle': 'OK' if not r9 else f'{len(r9)} saltos de orden (invernadero, posicion)'})
+    lc = _llenado_continuo(m, tabla)
+    filas.append({'Restriccion': 'RF-13', 'Descripcion': 'Llenado continuo del invernadero por semana de siembra (sin camas vacias en medio)',
+                  'Cumple': 'SI' if lc.empty else 'REVISAR', 'Excepciones': len(lc),
+                  'Detalle': 'OK' if lc.empty else '; '.join(f"{k}: {v}" for k, v in lc['Problema'].value_counts().items())
+                  + ' (hoja Llenado_Continuo)'})
     invs_usados = {h for h in m['invernaderos'] if any(c in usadas for c in m['camas_por_invernadero'][h]['CamaInvernaderoID'])}
     vf = [(h, hp) for h, hp in m['invernadero_previo_en_frente'].items() if h in invs_usados and hp not in invs_usados]
     filas.append({'Restriccion': 'R9-Frente', 'Descripcion': 'Orden entre invernaderos de un mismo frente',
@@ -289,6 +425,9 @@ def armar_resultados(ins, m, p):
     return {
         'resumen': resumen,
         'tabla_asignacion': tabla,  # la que va a SQL
+        # SiembraUID -> SiembraID (el UID no siempre es el DetalleID: hay DetalleID repetidos)
+        'siembra_id_por_uid': {i: s.get('SiembraID') for i, s in m['siembras_dict'].items()},
+        'Siembras_Real_Programado': _siembras_real_programado(ins, m, tabla),
         'Frente_por_Semana': m['frente_por_semana'],
         'Asignaciones': _ordenar_por_frente(tabla_excel, m, ('FechaSiembra',)),
         'Validacion_Capacidad': _ordenar_por_frente(capacidad, m, ('Fecha',)),
@@ -300,6 +439,7 @@ def armar_resultados(ins, m, p):
                                                     ('AnoSie', 'SemanaSie')),
         'Cumplimiento_Restricciones': cumplimiento,
         'Dias_Entre_Siembras': _ordenar_por_frente(dias, m, ('CicloNuevo_Inicio',)),
+        'Llenado_Continuo': _llenado_continuo(m, tabla),
         'Alertas_Reasignacion': alertas_reasig,
     }
 
@@ -319,5 +459,8 @@ def exportar_excel(ruta, resultados, reporte_validaciones, validacion_parametros
         for hoja in HOJAS_EXCEL:
             df = hojas.get(hoja)
             if df is not None and len(df):
+                if len(df) > MAX_FILAS_EXCEL:
+                    print(f"AVISO: la hoja {hoja} tiene {len(df):,} filas; se exportan las primeras {MAX_FILAS_EXCEL:,}")
+                    df = df.head(MAX_FILAS_EXCEL)
                 df.to_excel(writer, sheet_name=hoja, index=False)
     return ruta
