@@ -94,6 +94,56 @@ def _siembras_real_programado(ins, m, tabla):
     return df.drop(columns='_inv').reset_index(drop=True)
 
 
+COLS_ASIGNACIONES_EXCEL = [
+    'Origen', 'SiembraUID', 'ProgramacionSiembraID', 'DetalleID', 'SiembraID', 'Finca', 'Sector', 'Invernadero',
+    'Cama', 'NroCama', 'Tabla', 'idCamaInvernadero', 'idTipoProgramaVariedadProduccion', 'Producto', 'Variedad',
+    'DiasLuz', 'SemanaIdx', 'FechaInicioAlistamiento', 'FechaSiembra', 'AnoSiembra', 'SemanaSiembra',
+    'FechaFinOcupacion', 'AnoDescarte', 'SemanaDescarte', 'PlantasAsignadas', 'CapacidadCama',
+    'PorcentajeOcupacionCama', 'OcupacionM2', 'LargoCama', 'AnchoCama', 'Area',
+]
+
+
+def _asignaciones_con_real(ins, tabla_excel):
+    """Hoja Asignaciones: siembras REAL del sector + asignaciones del modelo con la misma estructura.
+    En REAL, PorcentajeOcupacionCama = areaOcupacionPlantas / area de la cama (igual que en el modelo) y
+    CapacidadCama = plantas por m2 de la siembra x area de la cama."""
+    from .transformaciones import parse_cama
+
+    camas = ins['InfoCamas'][['CamaInvernaderoID', 'Invernadero', 'Cama', 'LargoCama', 'AnchoCama', 'Area']
+                             ].drop_duplicates('CamaInvernaderoID')
+    sie = ins['InfoSiembras']
+    real = sie[sie['Origen'] == 'REAL'].copy()
+    if 'idCamaInvernadero' not in real.columns:   # sin id de cama: se cruza por invernadero + cama
+        clave = dict(zip(zip(camas['Invernadero'].astype(str), camas['Cama'].astype(str)), camas['CamaInvernaderoID']))
+        real['idCamaInvernadero'] = [clave.get((str(i), str(c))) for i, c in zip(real['Invernadero'], real['Cama'])]
+    real = real.merge(camas.drop(columns=['Invernadero', 'Cama']), left_on='idCamaInvernadero',
+                      right_on='CamaInvernaderoID', how='left')
+    area_ocup = pd.to_numeric(real.get('areaOcupacionPlantas', pd.Series(index=real.index, dtype=float)),
+                              errors='coerce')
+    plantas = pd.to_numeric(real['numeroPlantasReales'], errors='coerce')
+    df_real = pd.DataFrame({
+        'Origen': 'REAL', 'ProgramacionSiembraID': real.get('ProgramacionSiembraID'),
+        'DetalleID': real.get('DetalleID'), 'SiembraID': real.get('SiembraID'), 'Finca': real['Finca'],
+        'Sector': real.get('Sector', ins['Sector']), 'Invernadero': real['Invernadero'], 'Cama': real['Cama'],
+        'idCamaInvernadero': real['idCamaInvernadero'], 'idTipoProgramaVariedadProduccion': real['idTipoProgramaVariedad'],
+        'Producto': real['ClaseProducto'], 'Variedad': real['nombreUnico'], 'FechaSiembra': real['FechaSiembra'],
+        'FechaFinOcupacion': real['fechaDescarte'], 'PlantasAsignadas': plantas,
+        'CapacidadCama': (plantas / area_ocup * real['Area']).where(area_ocup > 0).round(1),
+        'PorcentajeOcupacionCama': (area_ocup / real['Area']).where(real['Area'] > 0).round(3),
+        'OcupacionM2': area_ocup.round(2), 'LargoCama': real['LargoCama'], 'AnchoCama': real['AnchoCama'],
+        'Area': real['Area'],
+    })
+    df = pd.concat([df_real, tabla_excel.assign(Origen='PROGRAMADA (modelo)')], ignore_index=True)
+    for col in ('FechaInicioAlistamiento', 'FechaSiembra', 'FechaFinOcupacion'):
+        df[col] = pd.to_datetime(df[col])
+    df['AnoSiembra'], df['SemanaSiembra'] = _ano_sem_iso(df['FechaSiembra'])
+    df['AnoDescarte'], df['SemanaDescarte'] = _ano_sem_iso(df['FechaFinOcupacion'])
+    partes_cama = df['Cama'].apply(lambda c: parse_cama(c) if pd.notna(c) else (None, None))
+    df['NroCama'] = pd.array([x[0] for x in partes_cama], dtype='Int64')
+    df['Tabla'] = [x[1] for x in partes_cama]
+    return df.reindex(columns=COLS_ASIGNACIONES_EXCEL)
+
+
 def _alertas_insuficiencia(m):
     filas = []
     for i in m['lista_siembras']:
@@ -102,9 +152,10 @@ def _alertas_insuficiencia(m):
         if d and d > 0.5:
             dens = s.get('densidad')
             filas.append({'SiembraUID': i, 'ProgramacionSiembraID': s['ProgramacionSiembraID'],
-                          'SemanaSiembra': s['SemanaISO'], 'Variedad': s['nombreUnico'], 'PlantasSinAsignar': round(d),
+                          'SemanaSiembra': s['SemanaISO'], 'Producto': s.get('ClaseProducto'),
+                          'Variedad': s['nombreUnico'], 'PlantasSinAsignar': round(d),
                           'CamasDe36m2Faltantes': round((d / dens) / 36, 2) if dens and pd.notna(dens) else None})
-    return pd.DataFrame(filas, columns=['SiembraUID', 'ProgramacionSiembraID', 'SemanaSiembra', 'Variedad',
+    return pd.DataFrame(filas, columns=['SiembraUID', 'ProgramacionSiembraID', 'SemanaSiembra', 'Producto', 'Variedad',
                                         'PlantasSinAsignar', 'CamasDe36m2Faltantes'])
 
 
@@ -408,6 +459,9 @@ def armar_resultados(ins, m, p):
     tabla_excel = tabla.merge(ins['InfoCamas'][['CamaInvernaderoID', 'LargoCama', 'AnchoCama', 'Area']],
                               left_on='idCamaInvernadero', right_on='CamaInvernaderoID', how='left'
                               ).drop(columns=['CamaInvernaderoID'])
+    # RF-21: Producto en la salida (la tabla que va a SQL no cambia)
+    tabla_excel.insert(tabla_excel.columns.get_loc('Variedad'), 'Producto',
+                       tabla_excel['SiembraUID'].map({i: s.get('ClaseProducto') for i, s in m['siembras_dict'].items()}))
     capacidad = _validacion_capacidad(tabla_excel)
     cumplimiento = _cumplimiento(m, tabla, capacidad, p)
     dias = _dias_entre_siembras(m, tabla, capacidad)
@@ -429,7 +483,7 @@ def armar_resultados(ins, m, p):
         'siembra_id_por_uid': {i: s.get('SiembraID') for i, s in m['siembras_dict'].items()},
         'Siembras_Real_Programado': _siembras_real_programado(ins, m, tabla),
         'Frente_por_Semana': m['frente_por_semana'],
-        'Asignaciones': _ordenar_por_frente(tabla_excel, m, ('FechaSiembra',)),
+        'Asignaciones': _ordenar_por_frente(_asignaciones_con_real(ins, tabla_excel), m, ('FechaSiembra',)),
         'Validacion_Capacidad': _ordenar_por_frente(capacidad, m, ('Fecha',)),
         'Alertas_Insuficiencia': alertas,
         'Resumen_Invernadero': _ordenar_por_frente(resumen_inv, m),

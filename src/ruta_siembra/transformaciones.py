@@ -359,11 +359,13 @@ def _alistamiento_por_producto(alistamiento, productos, tipo, p, provisional=Fal
     """Producto -> (dias de alistamiento antes de la siembra, fuente). dias = None si no hay dato.
 
     Ciclicos: dias_alistamiento_manual (pedido por negocio; la tabla solo se exige vigente).
-    Perennes: Semanas de pa_ConsultaAlistamientoModeloRutaSiembra si es > 0; si no,
+    Perennes: Semanas de pa_ConsultaAlistamientoModeloRutaSiembra si es distinto de 0; si no,
     alistamiento_semanas_provisional (PLACEHOLDER mientras los usuarios llenan la tabla).
+    La tabla trae las semanas en negativo (-5 = 5 semanas antes de la siembra): se usa el valor absoluto.
     """
     vigente = alistamiento[alistamiento['Estado'] == 1]
-    semanas_tabla = dict(zip(vigente['Producto'].astype(str).str.strip(), pd.to_numeric(vigente['Semanas'], errors='coerce')))
+    semanas_tabla = dict(zip(vigente['Producto'].astype(str).str.strip(),
+                             pd.to_numeric(vigente['Semanas'], errors='coerce').abs()))
     res = {}
     for prod in productos:
         if tipo == TIPO_CICLICO:
