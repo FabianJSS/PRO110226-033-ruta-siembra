@@ -47,6 +47,7 @@ class Parametros:
     frente_sin_saltos: bool = True         # el frente no salta un invernadero con cultivo anterior
     porc_min_camas_libres_para_abrir: float = 0.25
     orden_lookback: int = 0                # posiciones que el frente puede regresar (0 = nunca)
+    alistar_mismo_dia_descarte: bool = False  # True: la cama se puede alistar el mismo dia del descarte real
     # Sentido de llenado de las camas dentro de cada invernadero (ciclicos):
     #   'historico'  -> el mismo de las siembras reales de ese invernadero (1A hacia arriba, o de la ultima
     #                   cama hacia la 1A). Evita chocar con el orden en que se libera el cultivo anterior.

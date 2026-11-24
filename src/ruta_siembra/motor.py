@@ -104,7 +104,9 @@ def ejecutar_motor(ins, p, verbose=True):
 
     dias_alist_por_producto = {prod: d for prod, (d, _) in ins['alistamiento'].items() if d is not None}
     calendario_camas = _calendario_inicial(InfoSiembras)
-    fecha_libre_desde = {k: max(fin for (_, fin) in v) + timedelta(days=1) for k, v in calendario_camas.items()}
+    mismo_dia = ins.get('alistar_mismo_dia_descarte', getattr(p, 'alistar_mismo_dia_descarte', False))
+    dia_libre = timedelta(days=0 if mismo_dia else 1)
+    fecha_libre_desde = {k: max(fin for (_, fin) in v) + dia_libre for k, v in calendario_camas.items()}
 
     # Racha historica de ciclos consecutivos por cama (punto de partida de R7/R8 en vivo).
     InfoSiembras['idProduccionEfectivo'] = InfoSiembras['idTipoProgramaVariedadProduccion'].fillna(
@@ -412,12 +414,17 @@ def ejecutar_motor(ins, p, verbose=True):
             cargado[f] += pendiente[i]
         pasos_usados = {f: [] for f in frentes}
 
+        # Ciclicos: el frente sigue desde donde quedo. Perennes: cada semana se recorre el orden desde el
+        # primer invernadero, para que el de mayor prioridad se use apenas se libere (RF-13).
+        def _inicio(f):
+            return (puntero[f] - p.orden_lookback) if sin_saltos else 0
+
         def _recorrer_frente(f, permitidas):
             lista, n = frentes[f], len(frentes[f])
             for paso in range(n):
                 if all(pendiente[i] <= 0.5 for i in permitidas):
                     return
-                h = lista[(puntero[f] - p.orden_lookback + paso) % n]
+                h = lista[(_inicio(f) + paso) % n]
                 # Abrir el siguiente invernadero solo si tiene suficientes camas libres de cultivo anterior.
                 if (sin_saltos and paso > 0 and paso not in pasos_usados[f]
                         and _fraccion_libre_cultivo_anterior(h, fecha_semana) < p.porc_min_camas_libres_para_abrir):
@@ -430,7 +437,8 @@ def ejecutar_motor(ins, p, verbose=True):
                 if asigno_h and paso not in pasos_usados[f]:
                     pasos_usados[f].append(paso)
                 # Sin saltos: si no recibio nada y todavia tiene cultivo anterior, el frente se detiene.
-                if (sin_saltos and not asigno_h and paso not in pasos_usados[f]
+                # El invernadero donde arranca (paso 0) no cuenta: si ya se lleno, el frente sigue al siguiente.
+                if (sin_saltos and paso > 0 and not asigno_h and paso not in pasos_usados[f]
                         and _con_cultivo_anterior(h, fecha_semana)):
                     return
 
@@ -444,9 +452,9 @@ def ejecutar_motor(ins, p, verbose=True):
         for f, lista in frentes.items():
             n = len(lista)
             pu = sorted(pasos_usados[f])
-            invs_f = [str(lista[(puntero[f] - p.orden_lookback + q) % n]) for q in pu]
+            invs_f = [str(lista[(_inicio(f) + q) % n]) for q in pu]
             saltados = (pu[-1] - pu[0] + 1 - len(pu)) if pu else 0
-            if pu and pu[-1] > p.orden_lookback:
+            if sin_saltos and pu and pu[-1] > p.orden_lookback:
                 puntero[f] = (puntero[f] + pu[-1] - p.orden_lookback) % n
             frente_por_semana.append({'SemanaIdx': w, 'Frente': f, 'n_invernaderos': len(invs_f),
                                       'invernaderos_en_orden': ' > '.join(invs_f), 'saltados_sin_cupo': saltados})

@@ -168,6 +168,35 @@ def _orden_vigente(df, finca, sector, sector_por_ubicacion_inv):
     return df.assign(_inv=df['Invernadero'].astype(str)).drop_duplicates('_inv').drop(columns='_inv')
 
 
+def _orden_con_agregados(orden, raw, finca_cfg, ins):
+    """PROVISIONAL: invernaderos que la finca pidio agregar al orden mientras se valida el cargue en SM_RTS.
+    finca_cfg['OrdenProvisional'] = [{'Invernadero': '20', 'Frente': 'C', 'DespuesDe': '135'}]. Si el
+    invernadero ya esta activo en el orden cargado, no se toca (el cargue ya quedo)."""
+    agregados = finca_cfg.get('OrdenProvisional') or []
+    if not agregados or orden.empty:
+        return orden
+    orden = orden.copy()
+    for a in agregados:
+        inv, frente, despues = str(a['Invernadero']), a['Frente'], str(a['DespuesDe'])
+        if inv in set(orden['Invernadero'].astype(str)):
+            continue
+        en_frente = orden['AgrupacionInvernadero'] == frente
+        ref = orden[en_frente & (orden['Invernadero'].astype(str) == despues)]
+        if ref.empty:
+            ins['avisos'].append(f"OrdenProvisional: {despues} no esta en el frente {frente}; no se agrega {inv}")
+            continue
+        pos = ref['Orden'].iloc[0]
+        orden.loc[en_frente & (orden['Orden'] > pos), 'Orden'] += 1
+        nueva = ref.iloc[[0]].copy()
+        nueva['Invernadero'], nueva['Orden'] = type(ref['Invernadero'].iloc[0])(inv), pos + 1
+        if 'OrdenInvernaderoDetalleID' in nueva.columns:
+            nueva['OrdenInvernaderoDetalleID'] = None
+        orden = pd.concat([orden, nueva], ignore_index=True)
+        ins['provisionales'].append(f"Orden de invernaderos: se agrega el invernadero {inv} al frente {frente} "
+                                    f"despues del {despues} (en validacion del cargue en SM_RTS)")
+    return orden
+
+
 def _crosswalk(siembras, tipo_programa_variedad):
     """PROYECCION -> PRODUCCION: las PROGRAMADA traen el ID de proyeccion; los parametros estan en
     el ID de produccion de la misma variedad."""
@@ -432,7 +461,12 @@ def preparar_finca(raw, finca_cfg, p):
         ins['provisionales'].append(
             f"Orden de invernaderos: no hay orden cargado; se usa un frente provisional con {len(orden)} "
             f"invernaderos por rotacion (primero los sembrados hace mas tiempo)")
+    orden = _orden_con_agregados(orden, raw, finca_cfg, ins)
     ins.update(Orden=orden, FuenteOrden=fuente_orden)
+    if finca_cfg.get('AlistarMismoDiaDescarte'):
+        ins['alistar_mismo_dia_descarte'] = True
+        ins['provisionales'].append('Alistamiento: una cama con descarte real se puede alistar desde el mismo '
+                                    'dia del descarte (pendiente confirmar con la finca)')
 
     # 2.2 Crosswalk PROYECCION -> PRODUCCION
     crosswalk = _crosswalk(sie, raw['TipoProgramaVariedad'])
