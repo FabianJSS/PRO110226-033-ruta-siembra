@@ -108,13 +108,13 @@ def ejecutar_motor(ins, p, verbose=True):
     dia_libre = timedelta(days=0 if mismo_dia else 1)
     fecha_libre_desde = {k: max(fin for (_, fin) in v) + dia_libre for k, v in calendario_camas.items()}
 
-    # Racha historica de ciclos consecutivos por cama (punto de partida de R7/R8 en vivo).
-    InfoSiembras['idProduccionEfectivo'] = InfoSiembras['idTipoProgramaVariedadProduccion'].fillna(
-        InfoSiembras['idTipoProgramaVariedad'])
+    # Racha historica de ciclos consecutivos por cama (punto de partida de R7/R8 en vivo). RF-06/RF-07:
+    # los ciclos se cuentan por PRODUCTO vegetal (ClaseProducto), no por variedad.
+    InfoSiembras['_rotacion'] = InfoSiembras['ClaseProducto'].astype(str).str.strip()
     hist = InfoSiembras[InfoSiembras['Origen'].isin(['HISTORICO', 'REAL', 'MODELO'])].sort_values('FechaSiembra', ascending=False)
     racha_por_cama = {}
     for (inv, cama_nombre), grupo in hist.groupby(['Invernadero', 'Cama']):
-        variedades = grupo['idProduccionEfectivo'].tolist()
+        variedades = grupo['_rotacion'].tolist()
         top, count = variedades[0], 0
         for v in variedades:
             if v != top:
@@ -159,6 +159,7 @@ def ejecutar_motor(ins, p, verbose=True):
             info_par[(i, cama_id)] = {
                 'capacidad': densidad * area, 'ciclo_total': ciclo_total, 'densidad': densidad, 'invernadero': inv,
                 'idx_zigzag': idx_zz, 'producto': id_prod, 'inicio_ocupacion': inicio_ocupacion,
+                'rotacion': str(s.get('ClaseProducto')).strip(),
                 'fin_ocupacion': s['FechaSiembra'] + timedelta(days=ciclo_total),
             }
     log(f"pares validos {len(pares_validos)} (excluidos: {excluidos_por_ocupacion} por cama ocupada, "
@@ -183,8 +184,12 @@ def ejecutar_motor(ins, p, verbose=True):
     ocupaciones_comprometidas_por_cama = defaultdict(list)  # cama_id -> [(ini, fin, producto, fraccion)]
     estado_racha_por_cama = dict(racha_por_cama)
     ciclos_descanso_pendientes = {}  # cama_key -> {'variedad_bloqueada': ..., 'restantes': N}
-    ciclos_consecutivos_por_variedad = reglas.set_index('idTipoProgramaVariedad')['CiclosConsecutivos'].to_dict()
-    ciclos_descanso_por_variedad = reglas.set_index('idTipoProgramaVariedad')['CiclosDescanso'].to_dict()
+    # Limites por producto: el mas restrictivo entre sus variedades (menor consecutivo, mayor descanso).
+    _r = reglas.assign(_rot=reglas['ClaseProducto'].astype(str).str.strip())
+    _cons = pd.to_numeric(_r['CiclosConsecutivos'], errors='coerce')
+    ciclos_consecutivos_por_variedad = {k: int(v) for k, v in _cons.groupby(_r['_rot']).min().dropna().items()}
+    ciclos_descanso_por_variedad = {k: int(v) for k, v in pd.to_numeric(_r['CiclosDescanso'], errors='coerce')
+                                    .groupby(_r['_rot']).max().dropna().items()}
 
     cama_id_to_key = {cid: (str(inv), str(cama)) for cid, inv, cama in
                       InfoCamas_idx[['CamaInvernaderoID', 'Invernadero', 'Cama']].itertuples(index=False)}
@@ -278,7 +283,7 @@ def ejecutar_motor(ins, p, verbose=True):
             for c in pares_por_siembra_inv.get(i, {}).get(h, []):
                 par = (i, c)
                 info = info_par[par]
-                producto = info['producto']
+                producto = info['rotacion']  # R7/R8 por producto
                 cama_key = cama_id_to_key[c]
                 bloqueo = ciclos_descanso_pendientes.get(cama_key)  # R8 en vivo
                 if bloqueo is not None and bloqueo['variedad_bloqueada'] == producto:
@@ -367,6 +372,7 @@ def ejecutar_motor(ins, p, verbose=True):
             camas_alguna_vez_usadas.add(c)
             variedad_por_cama[c] = producto
 
+            producto = info['rotacion']  # R7/R8 por producto
             bloqueo = ciclos_descanso_pendientes.get(cama_key)
             if bloqueo is not None and bloqueo['variedad_bloqueada'] != producto:
                 bloqueo['restantes'] -= 1

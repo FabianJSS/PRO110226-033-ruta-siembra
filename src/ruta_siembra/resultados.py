@@ -388,9 +388,10 @@ def _cumplimiento(m, tabla, capacidad, p):
     filas.append({'Restriccion': 'R9-Frente', 'Descripcion': 'Orden entre invernaderos de un mismo frente',
                   'Cumple': 'SI' if not vf else 'NO', 'Excepciones': len(vf),
                   'Detalle': 'OK' if not vf else f'{len(vf)} invernaderos usados sin el anterior de su frente: {vf}'})
-    filas.append({'Restriccion': 'R7/R8', 'Descripcion': 'Racha de variedad por cama y ciclos de descanso',
-                  'Cumple': 'NO VALIDABLE', 'Excepciones': 'N/A',
-                  'Detalle': f'CiclosConsecutivos={p.ciclos_consecutivos} y CiclosDescanso={p.ciclos_descanso} son PLACEHOLDER'})
+    filas.append({'Restriccion': 'R7/R8', 'Descripcion': 'Racha de producto por cama y ciclos de descanso (RF-06/RF-07)',
+                  'Cumple': 'EN EL MOTOR', 'Excepciones': 'N/A',
+                  'Detalle': 'Se aplica al elegir camas: ciclos por producto de SM_RTS.ReglasBasicasDetalles '
+                             '(sin la tabla: valores PLACEHOLDER de Parametros)'})
     filas.append({'Restriccion': 'R10', 'Descripcion': 'Buffer minimo (RF-18) entre productos distintos en la misma cama',
                   'Cumple': 'NO IMPLEMENTADA', 'Excepciones': '-', 'Detalle': f'incluir_r10={p.incluir_r10}'})
     g = m['grupos_dias_luz']

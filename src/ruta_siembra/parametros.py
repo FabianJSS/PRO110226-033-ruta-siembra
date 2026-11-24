@@ -19,6 +19,10 @@ class Parametros:
     #       mismas camas (ej. PERENNES, DIVERSIFICADOS, CRISANTEMOS). Se corren en el orden de la lista
     #       (RF-11) y cada grupo respeta las camas que ya tomo el anterior.
     #   'DiasLuz' = True/False: agrupar por Dias Luz (RF-14, solo crisantemos). Por defecto True en ciclicos.
+    #   'ReglasSMRTS' = True: zonas por producto (SM_RTS.ProductoInvernaderoDetalle) y luz / ciclos por
+    #       variedad (SM_RTS.ReglasBasicasDetalles) en lugar de los valores sinteticos.
+    #   'FrenteSinSaltos' = False: el frente puede saltar invernaderos con cultivo anterior (por defecto
+    #       True en ciclicos). Para fincas cuyos frentes son zonas de varios productos (JARDINES).
     #   'Provisional' = True mientras la finca no tenga cargados orden de invernaderos, alistamiento,
     #       reglas basicas o parametros. Cada dato faltante se reemplaza por uno temporal y queda como
     #       AVISO 'PROVISIONAL' en la validacion (ver transformaciones.preparar_finca). Cuando el usuario

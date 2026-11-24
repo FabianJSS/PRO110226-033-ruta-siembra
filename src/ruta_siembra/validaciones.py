@@ -50,10 +50,15 @@ def validar_finca(ins, p):
 
     # --- Alistamiento (RNF-01) ----------------------------------------------------------------
     alist = ins['Alistamiento']
+    con_programas = set(sh['ClaseProducto'].astype(str).str.strip()) if 'ClaseProducto' in sh.columns else None
     for prod, (dias, fuente) in ins['alistamiento'].items():
         if fuente == 'Manual':  # ciclicos: la tabla debe tener el producto vigente aunque se usen los dias manuales
             if alist[(alist['Producto'] == prod) & (alist['Estado'] == 1)].empty:
-                if ins.get('provisional'):
+                if con_programas is not None and prod not in con_programas:
+                    filas.append(_fila(ins, 'AVISO', 'Alistamiento', 0,
+                                       f"Falta Alistamiento vigente para {prod} (sin siembras programadas en el "
+                                       f"horizonte; se exigira cuando las tenga)"))
+                elif ins.get('provisional'):
                     filas.append(_fila(ins, 'AVISO', 'PROVISIONAL', '',
                                        f"Alistamiento: {prod} no esta en pa_ConsultaAlistamientoModeloRutaSiembra; "
                                        f"se usan {dias} dias"))

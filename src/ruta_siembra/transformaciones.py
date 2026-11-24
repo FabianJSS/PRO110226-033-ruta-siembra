@@ -210,28 +210,81 @@ def _crosswalk(siembras, tipo_programa_variedad):
     return proy.merge(prod, on='idVariedad', how='left')
 
 
-def _reglas_basicas(crosswalk, camas, p, tipo=TIPO_CICLICO, zonas=None):
-    """Compatibilidad por variedad (ID de produccion). Valores sinteticos -- ver supuestos.
+def _reglas_basicas(crosswalk, camas, p, tipo=TIPO_CICLICO, zonas=None, reglas_tabla=None):
+    """Compatibilidad por variedad (ID de produccion).
 
-    Con `zonas` (finca 'Provisional'): cada producto solo puede ir a los invernaderos donde ya se ha
-    sembrado (zonas[producto]); no se exige tipo de invernadero ni luz (la zona ya lo implica) y no
-    se aplican ciclos consecutivos / de descanso (sin regla cargada)."""
+    Sin `zonas` ni `reglas_tabla`: valores sinteticos (PLACEHOLDER) -- ver supuestos.
+    Con `zonas`: cada producto solo puede ir a los invernaderos de zonas[producto] (tabla
+    SM_RTS.ProductoInvernaderoDetalle o, en fincas 'Provisional', donde ya se ha sembrado); no se exige
+    tipo de invernadero (la zona ya lo implica).
+    Con `reglas_tabla` (id variedad -> {'Luz', 'CiclosConsecutivos', 'CiclosDescanso'} de
+    SM_RTS.ReglasBasicasDetalles): luz y ciclos por variedad; un ciclo en 0 = sin restriccion."""
     reglas = (crosswalk[['idTipoProgramaVariedadProduccion', 'nombreUnico', 'ClaseProducto']]
               .dropna(subset=['idTipoProgramaVariedadProduccion', 'nombreUnico'])
               .drop_duplicates('idTipoProgramaVariedadProduccion')
               .rename(columns={'idTipoProgramaVariedadProduccion': 'idTipoProgramaVariedad'}).copy())
     reglas['idTipoProgramaVariedad'] = reglas['idTipoProgramaVariedad'].astype(int)
-    provisional = zonas is not None
-    reglas['TipoInvernadero'] = None if provisional else p.tipo_invernadero_requerido
-    tipos_cama = tuple(camas['TipoCama'].dropna().unique())  # POMPON: cualquier tipo de cama de la finca
+    con_zonas = zonas is not None
+    reglas['TipoInvernadero'] = None if con_zonas else p.tipo_invernadero_requerido
+    tipos_cama = tuple(camas['TipoCama'].dropna().unique())  # cualquier tipo de cama de la finca
     reglas['TipoCama'] = [tipos_cama] * len(reglas)
-    reglas['Luz'] = 1 if (tipo == TIPO_CICLICO and not provisional) else 0  # PLACEHOLDER: perennes sin luz
-    reglas['Invernaderos'] = [zonas.get(prod) if provisional else None for prod in reglas['ClaseProducto']]
+    reglas['Invernaderos'] = [zonas.get(prod) if con_zonas else None for prod in reglas['ClaseProducto']]
     no_orillera = {v.upper() for v in p.variedades_no_orillera}
     reglas['NoOrillera'] = reglas['nombreUnico'].str.upper().isin(no_orillera).astype(int)
-    reglas['CiclosConsecutivos'] = None if provisional else p.ciclos_consecutivos  # PLACEHOLDER
-    reglas['CiclosDescanso'] = None if provisional else p.ciclos_descanso          # PLACEHOLDER
+    if reglas_tabla is not None:
+        fila = [reglas_tabla.get(v, {}) for v in reglas['idTipoProgramaVariedad']]
+        reglas['Luz'] = [int(bool(f.get('Luz', False))) for f in fila]
+        reglas['CiclosConsecutivos'] = [f['CiclosConsecutivos'] if f.get('CiclosConsecutivos') else None for f in fila]
+        reglas['CiclosDescanso'] = [f['CiclosDescanso'] if f.get('CiclosConsecutivos') else None for f in fila]
+        reglas['ReglaSMRTS'] = [bool(f) for f in fila]
+        # RF-05 esc. 7: solo camas del tipo que pide la regla ('Todas' = cualquiera). Una cama marcada
+        # 'Todas' en InfoCamas sirve para cualquier requerimiento.
+        reglas['TipoCama'] = [tipos_cama if f.get('TipoCama', 'Todas') == 'Todas' else (f['TipoCama'], 'Todas')
+                              for f in fila]
+    elif con_zonas:  # finca 'Provisional' sin reglas cargadas
+        reglas['Luz'], reglas['CiclosConsecutivos'], reglas['CiclosDescanso'] = 0, None, None
+    else:
+        reglas['Luz'] = 1 if tipo == TIPO_CICLICO else 0                 # PLACEHOLDER: perennes sin luz
+        reglas['CiclosConsecutivos'] = p.ciclos_consecutivos             # PLACEHOLDER
+        reglas['CiclosDescanso'] = p.ciclos_descanso                     # PLACEHOLDER
     return reglas.reset_index(drop=True)
+
+
+TIPOS_CAMA = pd.Series({1: 'Todas', 2: 'Contenida', 3: 'Semicontenida', 4: 'Suelo', 5: 'Hidroponica'})
+
+
+def _zonas_por_tabla(raw, finca, sector, camas):
+    """Producto -> invernaderos (texto) de SM_RTS.ProductoInvernaderoDetalle para la finca-sector (RF-17)."""
+    pid = raw.get('ProductoInvernaderoDetalle')
+    if pid is None or pid.empty:
+        return {}
+    pid = pid[pid['Estado'].astype(bool)]
+    ui = raw['UbicacionInvernadero'].set_index('id')
+    ubi = raw['Ubicacion'].set_index('id')
+    id_ubic = pid['UbicacionInvernaderoID'].map(ui['idUbicacion'])
+    pid = pid[(id_ubic.map(ubi['Finca']) == finca) & (id_ubic.map(ubi['Sector']) == sector)]  # solo esta finca-sector
+    nombre = camas.drop_duplicates('InvernaderoID').set_index('InvernaderoID')['Invernadero'].astype(str)
+    inv = pid['UbicacionInvernaderoID'].map(ui['idInvernadero']).map(nombre)
+    prod = pid['TipoProgramaVariedadID'].map(
+        raw['TipoProgramaVariedad'].drop_duplicates('id').set_index('id')['ClaseProducto']).astype(str).str.strip()
+    t = pd.DataFrame({'Producto': prod, 'Invernadero': inv}).dropna()
+    return {p_: frozenset(g) for p_, g in t.groupby('Producto')['Invernadero']}
+
+
+def _reglas_por_variedad(raw):
+    """id variedad (PRODUCCION) -> Luz y ciclos de SM_RTS.ReglasBasicasDetalles (Ciclo de los catalogos)."""
+    rbd = raw.get('ReglasBasicasDetalles')
+    if rbd is None or rbd.empty:
+        return {}
+    rbd = rbd[rbd['estado'].astype(bool)]
+    cons = raw['CiclosConsecutivos'].set_index('id')['Ciclo']
+    desc = raw['CiclosDescanso'].set_index('id')['Ciclo']
+    tipo_cama = raw['TipoCama'].set_index('id')['nombre'] if raw.get('TipoCama') is not None else TIPOS_CAMA
+    return {int(r.TipoProgramaVariedadID): {'Luz': bool(r.Luz),
+                                           'TipoCama': str(tipo_cama.get(r.TipoCamaID, 'Todas')).strip(),
+                                           'CiclosConsecutivos': int(cons.get(r.CiclosConsecutivosID, 0) or 0),
+                                           'CiclosDescanso': int(desc.get(r.CiclosDescansoID, 0) or 0)}
+            for r in rbd.itertuples(index=False)}
 
 
 def _zonas_por_historia(siembras):
@@ -418,7 +471,9 @@ def preparar_finca(raw, finca_cfg, p):
     aplica_dias_luz = bool(finca_cfg.get('DiasLuz', tipo == TIPO_CICLICO))
     ins = {'Finca': finca, 'Sector': sector, 'FincaSector': p.etiqueta(finca_cfg),
            'Productos': productos, 'TipoProducto': tipo, 'provisional': provisional,
-           'aplica_dias_luz': aplica_dias_luz, 'frente_sin_saltos': tipo == TIPO_CICLICO and not provisional,
+           'aplica_dias_luz': aplica_dias_luz,
+           # FrenteSinSaltos=False: el frente puede saltar invernaderos ocupados (fincas con zonas de varios productos)
+           'frente_sin_saltos': finca_cfg.get('FrenteSinSaltos', tipo == TIPO_CICLICO and not provisional),
            'camas_semana_por_frente': finca_cfg.get('CamasSemanaPorFrente', {}), 'avisos': [],
            'provisionales': []}   # datos temporales usados (salen como AVISO 'PROVISIONAL')
 
@@ -477,8 +532,27 @@ def preparar_finca(raw, finca_cfg, p):
     sie['nombreUnico'] = sie['nombreUnico'].fillna(sie['idTipoProgramaVariedad'].map(nombre_por_id))
 
     # 2.3 Reglas basicas por variedad (sinteticas) y 2.4 orillera
-    zonas = None
-    if provisional:
+    zonas, reglas_tabla = None, None
+    if finca_cfg.get('ReglasSMRTS'):
+        # Zonas (SM_RTS.ProductoInvernaderoDetalle) y luz / ciclos (SM_RTS.ReglasBasicasDetalles).
+        zonas = _zonas_por_tabla(raw, finca, sector, camas)
+        hist_sector = sie[sie['Sector'] == sector] if 'Sector' in sie.columns else sie
+        historia = _zonas_por_historia(hist_sector)
+        con_prog = set(sie.loc[sie['Origen'] == 'PROGRAMADA', 'ClaseProducto'].astype(str).str.strip())
+        sin_tabla = sorted(x for x in productos if x not in zonas and x in con_prog)
+        for x in sin_tabla:
+            if x in historia:
+                zonas[x] = historia[x]
+        if sin_tabla:
+            ins['provisionales'].append(
+                f"Producto-invernadero: {sin_tabla} no estan en SM_RTS.ProductoInvernaderoDetalle; se usan los "
+                f"invernaderos donde ya se han sembrado: "
+                + '; '.join(f"{x} -> {sorted(zonas.get(x, []), key=orden_natural)}" for x in sin_tabla))
+        reglas_tabla = _reglas_por_variedad(raw)
+        ins['avisos'].append('Reglas desde SM_RTS: zonas por producto (ProductoInvernaderoDetalle), luz y ciclos '
+                             'consecutivos / descanso por variedad (ReglasBasicasDetalles). No se aplican TipoInvernadero '
+                             'ni TipoCama de la tabla (no coinciden con las camas de las zonas, en validacion)')
+    elif provisional:
         hist_sector = sie[sie['Sector'] == sector] if 'Sector' in sie.columns else sie
         zonas = _zonas_por_historia(hist_sector)
         sin_zona = [x for x in productos if x not in zonas]
@@ -487,7 +561,17 @@ def preparar_finca(raw, finca_cfg, p):
             'invernaderos donde ya se ha sembrado' + (f". Sin historia (cualquier invernadero): {sin_zona}" if sin_zona else ''))
         ins['provisionales'].append('Reglas basicas: no se exige tipo de invernadero ni luz, y no se aplican '
                                     'ciclos consecutivos / de descanso (sin regla cargada)')
-    reglas = _reglas_basicas(crosswalk, camas, p, tipo, zonas)
+    reglas = _reglas_basicas(crosswalk, camas, p, tipo, zonas, reglas_tabla)
+    if reglas_tabla is None and raw.get('ReglasBasicasDetalles') is not None:
+        # RF-06/RF-07: ciclos consecutivos y de descanso del administrador de reglas basicas (0 = sin limite).
+        rt = _reglas_por_variedad(raw)
+        fila = [rt.get(v, {}) for v in reglas['idTipoProgramaVariedad']]
+        reglas['CiclosConsecutivos'] = [f['CiclosConsecutivos'] if f.get('CiclosConsecutivos') else None for f in fila]
+        reglas['CiclosDescanso'] = [f['CiclosDescanso'] if f.get('CiclosConsecutivos') else None for f in fila]
+        ins['avisos'].append('Ciclos consecutivos / de descanso por producto desde SM_RTS.ReglasBasicasDetalles')
+    if reglas_tabla is not None and 'ReglaSMRTS' in reglas.columns and not reglas['ReglaSMRTS'].all():
+        sin = sorted(reglas.loc[~reglas['ReglaSMRTS'], 'nombreUnico'].astype(str))
+        ins['avisos'].append(f"{len(sin)} variedades sin regla en ReglasBasicasDetalles (sin luz ni ciclos): {sin[:15]}")
     camas = _marcar_orillera(camas)
 
     # Sentido de llenado de cada invernadero, segun sus siembras reales
