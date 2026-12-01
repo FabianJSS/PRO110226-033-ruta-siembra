@@ -605,6 +605,27 @@ def preparar_finca(raw, finca_cfg, p):
     param = _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, p, tipo,
                                  dias_luz=aplica_dias_luz, usar_proyeccion=(tipo != TIPO_CICLICO) or provisional)
 
+    # 2.7 Insumos de RF-17 (mezcla de productos): siembras PROGRAMADA de TODOS los productos de la finca
+    # (un producto de otro grupo tambien "reserva" su invernadero) y horizonte por producto = Ciclo Total
+    # mas largo de sus variedades (si no hay parametro: la duracion mas larga en la historia de la finca).
+    ins['reglas_mezcla'] = bool(finca_cfg.get('ReglasMezcla', p.reglas_mezcla))
+    todas = raw['InfoSiembras']
+    todas = todas[todas['Finca'] == finca]
+    prog_finca = todas[(todas['Origen'] == 'PROGRAMADA') & (todas['FechaSiembra'] >= inicio)]
+    ins['programadas_finca'] = pd.DataFrame({'ClaseProducto': prog_finca['ClaseProducto'].astype(str).str.strip(),
+                                             'FechaSiembra': prog_finca['FechaSiembra']})
+    pd_all = raw['ParametrosDinamicos']
+    ct = pd_all[(pd_all['Finca'] == finca) & (pd_all['ParametroDinamico'] == 'Ciclo Total')]
+    horizonte = pd.to_numeric(ct['Valor'], errors='coerce').groupby(ct['Producto']).max().dropna().to_dict()
+    hist = todas[todas['Origen'].isin(['HISTORICO', 'REAL'])].dropna(subset=['fechaDescarte'])
+    dur = (hist['fechaDescarte'] - hist['FechaSiembra']).dt.days
+    dur_hist = dur[dur > 0].groupby(hist['ClaseProducto'].astype(str).str.strip()).quantile(0.9).to_dict()
+    perennes = set(ct.loc[ct['TipoProducto'] == TIPO_PERENNE, 'Producto'])
+    if tipo == TIPO_PERENNE:
+        perennes |= set(productos)
+    ins['horizonte_producto'] = {k: int(min(v, p.horizonte_perennes_max_dias) if k in perennes else v)
+                                 for k, v in {**dur_hist, **horizonte}.items()}
+
     ins.update(
         InfoSiembras=sie, InfoCamas=camas, ParametrosDinamicos=pdyn, crosswalk=crosswalk, reglas=reglas,
         Alistamiento=raw['Alistamiento'],
@@ -651,6 +672,7 @@ def agregar_ocupacion_modelo(ins, tabla):
         'idTipoProgramaVariedad': tabla['idTipoProgramaVariedadProduccion'].values,
         'idTipoProgramaVariedadProduccion': tabla['idTipoProgramaVariedadProduccion'].values,
         'nombreUnico': tabla['Variedad'].values,
+        'ClaseProducto': tabla['ClaseProducto'].values if 'ClaseProducto' in tabla.columns else None,
     })
     ins['InfoSiembras'] = pd.concat([ins['InfoSiembras'], extra], ignore_index=True)
     return ins

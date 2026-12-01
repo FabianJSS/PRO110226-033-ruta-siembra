@@ -9,6 +9,7 @@ Logica (igual a la v2 del notebook):
   reparte camas DENTRO de cada invernadero, con reparto fraccionario de cama (f entre 0 y 1).
 - R7/R8 (ciclos consecutivos / descanso) en vivo; R9 zigzag de camas.
 """
+import bisect
 import time
 from collections import defaultdict
 from datetime import timedelta
@@ -254,6 +255,96 @@ def ejecutar_motor(ins, p, verbose=True):
             d[cama_a_inv[c]].append(c)
         pares_por_siembra_inv[i] = d
 
+    # ------------------------------------------------------------------------------------------
+    # RF-15 a RF-18: mezcla de productos dentro de un invernadero
+    # ------------------------------------------------------------------------------------------
+    mezcla = ins.get('reglas_mezcla', getattr(p, 'reglas_mezcla', False))
+    familias = getattr(p, 'familias_mezcla', {}) or {}
+    sep_matsumoto = getattr(p, 'matsumoto_camas_separacion', 4)
+    camas_ids_por_inv = {h: camas_por_invernadero[h]['CamaInvernaderoID'].tolist() for h in invernaderos}
+
+    def _fam(prod):
+        prod = str(prod).strip()
+        return familias.get(prod, prod)
+
+    # Ocupacion de cada cama con su producto: cama_id -> [(inicio, fin, familia, variedad, fecha_siembra)]
+    occ_fam_por_cama = defaultdict(list)
+    fechas_prog_fam, horizonte_fam = defaultdict(list), {}
+    if mezcla:
+        occ = InfoSiembras[InfoSiembras['Origen'].isin(['HISTORICO', 'REAL', 'MODELO'])]
+        for inv, cama, f_s0, f_d, prod, var in occ[['Invernadero', 'Cama', 'FechaSiembra', 'fechaDescarte',
+                                                     '_rotacion', 'nombreUnico']].itertuples(index=False):
+            c = cama_key_to_id.get((str(inv), str(cama)))
+            if c is None:
+                continue
+            fin = f_d if pd.notna(f_d) else f_s0 + timedelta(days=90)
+            occ_fam_por_cama[c].append((f_s0, fin, _fam(prod), str(var), f_s0))
+        prog_finca = ins.get('programadas_finca')
+        if prog_finca is not None:
+            for prod, f in prog_finca[['ClaseProducto', 'FechaSiembra']].itertuples(index=False):
+                fechas_prog_fam[_fam(prod)].append(pd.Timestamp(f))
+        for k in fechas_prog_fam:
+            fechas_prog_fam[k].sort()
+    occ_fam_inicial = {c: list(v) for c, v in occ_fam_por_cama.items()}  # sin lo del modelo (informe)
+    if mezcla:
+        for prod, dias in ins.get('horizonte_producto', {}).items():
+            horizonte_fam[_fam(prod)] = max(horizonte_fam.get(_fam(prod), 0), dias)
+
+    def _activo(fam, fecha):
+        """RF-17: el producto tiene siembras programadas en la finca dentro de su horizonte."""
+        dias = horizonte_fam.get(fam, getattr(p, 'horizonte_producto_default_dias', 120))
+        lst = fechas_prog_fam.get(fam, [])
+        k = bisect.bisect_left(lst, fecha)
+        return k < len(lst) and lst[k] <= fecha + timedelta(days=dias)
+
+    def _camas_permitidas_mezcla(h, i, fecha_semana):
+        """RF-17/RF-18 para la siembra i en el invernadero h. Devuelve (familia, ya_presente, camas
+        permitidas o None si no hay otro producto, camas de separacion)."""
+        q = _fam(siembras_dict[i].get('ClaseProducto'))
+        camas_h = camas_ids_por_inv[h]
+        info0 = info_par[(i, pares_por_siembra_inv[i][h][0])]
+        ini, fin = info0['inicio_ocupacion'], info0['fin_ocupacion']
+        fams_cama = [{fa for (a, b, fa, _, _) in occ_fam_por_cama.get(c, ()) if a < fin and ini < b} for c in camas_h]
+        otras = set().union(*fams_cama) - {q} if fams_cama else set()
+        presente = any(q in x for x in fams_cama)
+        if not otras:
+            return q, presente, None, set()
+        if not presente and any(_activo(o, fecha_semana) for o in otras):
+            return q, presente, set(), set()  # RF-17: el invernadero sigue reservado para otro producto
+        n = len(camas_h)
+        ocup_otra = [bool(x - {q}) for x in fams_cama]
+
+        def libre(k):  # RF-18: ni la cama ni sus vecinas tienen otro producto
+            return not ocup_otra[k] and not (k > 0 and ocup_otra[k - 1]) and not (k < n - 1 and ocup_otra[k + 1])
+        segmentos, cur = [], []
+        for k in range(n):
+            if ocup_otra[k]:
+                if cur:
+                    segmentos.append(cur)
+                cur = []
+            else:
+                cur.append(k)
+        if cur:
+            segmentos.append(cur)
+        if presente:   # el producto sigue en su propio bloque
+            elegidos = [sg for sg in segmentos if any(q in fams_cama[k] for k in sg)]
+        else:          # producto nuevo: un solo bloque, el mas grande
+            elegidos = [max(segmentos, key=lambda sg: sum(libre(k) for k in sg))] if segmentos else []
+        permitidas = {camas_h[k] for sg in elegidos for k in sg if libre(k)}
+        separacion = {camas_h[k] for k in range(n) if not ocup_otra[k] and not libre(k)}
+        return q, presente, permitidas, separacion
+
+    def _veto_variedad(h, c, k_pos, q, var, ini, pos_matsumoto):
+        """RF-16 (lirio no repite variedad en la cama) y RF-15 (Matsumoto a mas de N camas de la misma
+        variedad sembrada la semana anterior en el invernadero)."""
+        if q == 'LILY':
+            previas = [(f_s0, v) for (_, _, fa, v, f_s0) in occ_fam_por_cama.get(c, ()) if f_s0 < ini]
+            if previas and max(previas)[1] == var:
+                return True
+        if q == 'MATSUMOTO' and pos_matsumoto:
+            return any(abs(k_pos - kp) <= sep_matsumoto for kp in pos_matsumoto)
+        return False
+
     # Punto de partida de cada frente: borde delantero de lo sembrado en las ultimas 2 semanas reales.
     h_real = InfoSiembras[(InfoSiembras['Origen'] != 'PROGRAMADA') &
                           (InfoSiembras['FechaSiembra'] < pd.Timestamp(fecha_inicio_horizonte))]
@@ -279,10 +370,35 @@ def ejecutar_motor(ins, p, verbose=True):
     # ------------------------------------------------------------------------------------------
     def _resolver_en_invernadero(w, grupo_idx, dias_luz_grupo, h, siembras_pend, pendiente):
         pares_slice, cota_por_par = [], {}
+        fecha_semana = pd.Timestamp(fecha_inicio_horizonte) + timedelta(weeks=w)
+        fam_de, perm_de, nuevas_fams, separacion, pos_mats = {}, {}, set(), set(), {}
+        if mezcla:
+            pos_h = {c: k for k, c in enumerate(camas_ids_por_inv[h])}
+            for i in siembras_pend:
+                if not pares_por_siembra_inv.get(i, {}).get(h):
+                    continue
+                q, presente, perm, separ = _camas_permitidas_mezcla(h, i, fecha_semana)
+                fam_de[i], perm_de[i] = q, perm
+                separacion |= separ
+                if not presente:
+                    nuevas_fams.add(q)
+                var = str(siembras_dict[i]['nombreUnico'])
+                if q == 'MATSUMOTO' and var not in pos_mats:
+                    desde = fecha_semana - timedelta(days=7)
+                    pos_mats[var] = [pos_h[c] for c in camas_ids_por_inv[h] for (_, _, fa, v, f_s0)
+                                     in occ_fam_por_cama.get(c, ()) if fa == 'MATSUMOTO' and v == var
+                                     and desde <= f_s0 < fecha_semana]
         for i in siembras_pend:
             for c in pares_por_siembra_inv.get(i, {}).get(h, []):
                 par = (i, c)
                 info = info_par[par]
+                if mezcla:
+                    perm = perm_de.get(i)
+                    if perm is not None and c not in perm:  # RF-17 / RF-18
+                        continue
+                    var = str(siembras_dict[i]['nombreUnico'])
+                    if _veto_variedad(h, c, pos_h[c], fam_de[i], var, info['inicio_ocupacion'], pos_mats.get(var)):
+                        continue
                 producto = info['rotacion']  # R7/R8 por producto
                 cama_key = cama_id_to_key[c]
                 bloqueo = ciclos_descanso_pendientes.get(cama_key)  # R8 en vivo
@@ -337,10 +453,40 @@ def ejecutar_motor(ins, p, verbose=True):
             if not ss_actual:
                 continue
             uso_actual = pulp.lpSum(f_s[(i, actual)] for i in ss_actual)
-            comprometida_previa = 1 if previa in camas_alguna_vez_usadas else 0
+            # (una cama que queda vacia por separacion entre productos tampoco corta el zigzag)
+            comprometida_previa = 1 if (previa in camas_alguna_vez_usadas or previa in separacion) else 0
             ss_previa = pares_por_cama_s.get(previa, [])
             uso_previa = pulp.lpSum(f_s[(i, previa)] for i in ss_previa) if ss_previa else 0
             prob += uso_actual <= comprometida_previa + uso_previa, f"R9_{pos}"
+
+        # RF-17 / RF-18 dentro del mismo MILP: una cama no se comparte entre productos, dos camas vecinas no
+        # tienen productos distintos y entra a lo sumo un producto nuevo al invernadero.
+        fams_slice = {fam_de[i] for (i, _) in pares_slice} if mezcla else set()
+        if len(fams_slice) > 1:
+            u = {}
+            for (i, c) in pares_slice:
+                llave = (c, fam_de[i])
+                if llave not in u:
+                    u[llave] = pulp.LpVariable(f"u_{c}_{len(u)}", cat='Binary')
+                prob += f_s[(i, c)] <= u[llave]
+            por_cama = defaultdict(list)
+            for (c, fa), var in u.items():
+                por_cama[c].append((fa, var))
+            for c, lst in por_cama.items():
+                if len(lst) > 1:
+                    prob += pulp.lpSum(v for _, v in lst) <= 1
+            for pos in range(1, len(camas_h)):
+                for fa, va in por_cama.get(camas_h[pos - 1], []):
+                    for fb, vb in por_cama.get(camas_h[pos], []):
+                        if fa != fb:
+                            prob += va + vb <= 1
+            nuevas = fams_slice & nuevas_fams
+            if len(nuevas) > 1:
+                z = {fa: pulp.LpVariable(f"z_{k}", cat='Binary') for k, fa in enumerate(sorted(nuevas))}
+                for (c, fa), var in u.items():
+                    if fa in z:
+                        prob += var <= z[fa]
+                prob += pulp.lpSum(z.values()) <= 1
 
         t0 = time.time()
         prob.solve(pulp.PULP_CBC_CMD(msg=False, timeLimit=p.timelimit_por_grupo))
@@ -371,6 +517,9 @@ def ejecutar_motor(ins, p, verbose=True):
             ocupaciones_comprometidas_por_cama[c].append((ini, fin, producto, frac))
             camas_alguna_vez_usadas.add(c)
             variedad_por_cama[c] = producto
+            if mezcla:
+                occ_fam_por_cama[c].append((ini, fin, fam_de.get(i) or _fam(s.get('ClaseProducto')),
+                                            str(s['nombreUnico']), s['FechaSiembra']))
 
             producto = info['rotacion']  # R7/R8 por producto
             bloqueo = ciclos_descanso_pendientes.get(cama_key)
@@ -481,4 +630,6 @@ def ejecutar_motor(ins, p, verbose=True):
         'invernaderos': invernaderos, 'camas_por_invernadero': camas_por_invernadero,
         'calendario_camas': calendario_camas, 'cama_id_to_key': cama_id_to_key, 'cama_key_to_id': cama_key_to_id,
         'invernadero_previo_en_frente': invernadero_previo_en_frente, 'orden_grupo': orden_grupo,
+        'reglas_mezcla': mezcla, 'occ_fam_por_cama': dict(occ_fam_por_cama), 'occ_fam_inicial': occ_fam_inicial,
+        'familias_mezcla': familias,
     }

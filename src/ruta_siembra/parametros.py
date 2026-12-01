@@ -72,6 +72,23 @@ class Parametros:
     variedades_no_orillera: tuple = ('SOLEADO',)
     tipo_invernadero_requerido: str = 'ALTO'
 
+    # Mezcla de productos en un invernadero (RF-15 a RF-18). Se puede apagar por finca con 'ReglasMezcla': False.
+    #   RF-17: un producto nuevo no entra a un invernadero donde ya hay otro producto que sigue activo, es
+    #          decir, con siembras programadas en la finca dentro de su horizonte (el Ciclo Total mas largo
+    #          de sus variedades). Si el otro producto ya no tiene programas, se puede compartir.
+    #   RF-18: al compartir, cada producto queda agrupado en su propio bloque de camas y entre productos
+    #          distintos queda al menos una cama vacia.
+    #   RF-15: Matsumoto no repite la variedad de la semana anterior a menos de 4 camas de distancia.
+    #   RF-16: lirio no se siembra en una cama cuya ultima siembra fue la misma variedad.
+    reglas_mezcla: bool = True
+    # Productos que se pueden revolver sin cama vacia (se tratan como uno solo para RF-17/RF-18).
+    # (ALSTROEMERIA y ALSTROEMERIA CHARMELIA, DISBUD y POMPON: productos distintos, confirmado por negocio)
+    familias_mezcla: dict = field(default_factory=lambda: {'KALE SPRAY': 'KALE', 'SPRAY ROSE': 'ROSE'})
+    matsumoto_camas_separacion: int = 4
+    horizonte_producto_default_dias: int = 120  # si el producto no tiene Ciclo Total ni historia
+    # En perennes el Ciclo Total es la vida de la planta (ej. 900 semanas); para RF-17 se topa en 40 semanas.
+    horizonte_perennes_max_dias: int = 40 * 7
+
     # Banderas informativas (se reportan en el informe de cumplimiento)
     incluir_r10: bool = False
 

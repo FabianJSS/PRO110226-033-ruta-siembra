@@ -1,5 +1,25 @@
 # Historial de versiones
 
+## 2026-11-26 — Mezcla de productos en el invernadero (RF-15 a RF-18)
+- **RF-17.** Un producto nuevo no entra a un invernadero donde hay otro producto activo, es decir, con
+  siembras programadas en la finca dentro de su horizonte. El horizonte es el Ciclo Total más largo de
+  sus variedades; en perennes se topa en 40 semanas. Si el otro producto ya no tiene programas (ej.
+  marigold por estacionalidad), pueden compartir el invernadero.
+- **RF-18.** Al compartir, cada producto queda en un solo bloque de camas, con al menos una cama vacía
+  entre productos distintos y sin compartir cama. Se aplica también dentro del MILP (binarias por cama
+  y producto; a lo sumo un producto nuevo por invernadero y semana).
+- **RF-15.** Matsumoto no se siembra a 4 camas o menos de la misma variedad sembrada la semana anterior
+  en el invernadero. **RF-16.** Lirio no repite la variedad de la última siembra de la cama.
+- Productos que se pueden revolver (`familias_mezcla`): KALE / KALE SPRAY y ROSE / SPRAY ROSE. DISBUD /
+  POMPON y ALSTROEMERIA / ALSTROEMERIA CHARMELIA son productos distintos (confirmado por negocio).
+- El reempaque final deja la asignación del MILP en invernaderos con varios productos o con Lily /
+  Matsumoto. `Cumplimiento_Restricciones` cuenta excepciones de RF-15, RF-16 y RF-18.
+- Las camas que tomó un grupo anterior (RF-11) ahora llevan su producto (antes la racha R7/R8 las
+  veía sin producto).
+- Se apaga por finca con `'ReglasMezcla': False`.
+- Excel consolidado: las siembras REAL de una finca-sector corrida en grupos (JARDINES) salen una sola
+  vez (antes se repetian una vez por grupo), con la finca-sector sin el grupo.
+
 ## 2026-11-12 — Llenado continuo, JARDINES provisional y corrida por grupos
 - **Llenado continuo del invernadero (cíclicos).** El empaque final ya no arma bloques por variedad:
   dentro de cada invernadero llena cama por cama por semana de siembra → Días Luz (mayor primero) →

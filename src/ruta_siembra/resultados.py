@@ -190,7 +190,22 @@ def _reasignar_por_bloque(tabla, m):
 
     cama_nombre = dict(zip(m['InfoCamas_idx']['CamaInvernaderoID'], m['InfoCamas_idx']['Cama']))
     reasignaciones, alertas = [], []
+    # RF-15 a RF-18: el reempaque no conoce productos ni variedades. En invernaderos donde conviven varios
+    # productos (o con Lily / Matsumoto) se deja la asignacion del MILP, que ya respeta esas reglas.
+    fam_cama = m.get('occ_fam_por_cama') if m.get('reglas_mezcla') else None
+    mantener_milp = set()
+    if fam_cama is not None and not compromisos.empty:
+        ini_h, fin_h = compromisos['FechaInicioAlistamiento'].min(), compromisos['FechaFinOcupacion'].max()
+        for h in m['invernaderos']:
+            fams = {fa for cid in m['camas_por_invernadero'][h]['CamaInvernaderoID']
+                    for (a, b, fa, _, _) in fam_cama.get(cid, ()) if a < fin_h and ini_h < b}
+            if len(fams) > 1 or fams & {'LILY', 'MATSUMOTO'}:
+                mantener_milp.add(h)
+        if mantener_milp:
+            reasignaciones.extend(tabla[tabla['Invernadero'].isin(mantener_milp)][COLS_ASIGNACION].to_dict('records'))
     for h in m['invernaderos']:
+        if h in mantener_milp:
+            continue
         camas_df = m['camas_por_invernadero'][h].sort_values('idx_zigzag')
         camas_h = camas_df['CamaInvernaderoID'].tolist()
         areas_h = camas_df.set_index('CamaInvernaderoID')['Area'].to_dict()
@@ -355,6 +370,57 @@ def _validacion_capacidad(tabla):
     return df.drop_duplicates(subset=['idCamaInvernadero', 'SiembrasSimultaneas']) if not df.empty else df
 
 
+def _cumplimiento_mezcla(m, tabla, p):
+    """Revision de RF-15, RF-16 y RF-18 sobre la salida final (cultivo real + asignaciones del modelo)."""
+    if not m.get('reglas_mezcla'):
+        return [{'Restriccion': 'RF-15/16/17/18', 'Descripcion': 'Mezcla de productos, Matsumoto y lirios',
+                 'Cumple': 'NO APLICADA', 'Excepciones': '-', 'Detalle': 'ReglasMezcla = False para esta finca'}]
+    fam_de = {k: str(v).strip() for k, v in m['familias_mezcla'].items()}
+    familia = lambda prod: fam_de.get(str(prod).strip(), str(prod).strip())  # noqa: E731
+    prod_uid = {i: s.get('ClaseProducto') for i, s in m['siembras_dict'].items()}
+    occ = defaultdict(list)  # cama -> [(ini, fin, fam, variedad, fecha_siembra, es_modelo)]
+    for c, lst in m['occ_fam_inicial'].items():
+        occ[c].extend((a, b, fa, v, fs, False) for (a, b, fa, v, fs) in lst)
+    for r in tabla.itertuples(index=False):
+        occ[r.idCamaInvernadero].append((r.FechaInicioAlistamiento, r.FechaFinOcupacion, familia(prod_uid.get(r.SiembraUID)),
+                                           str(r.Variedad), r.FechaSiembra, True))
+    pegadas, lirios, matsu = 0, 0, 0
+    for h, camas_df in m['camas_por_invernadero'].items():
+        ids = camas_df['CamaInvernaderoID'].tolist()
+        for k, c in enumerate(ids):
+            for (a, b, fa, v, fs, mod) in occ.get(c, ()):
+                if not mod:
+                    continue
+                vecinas = [ids[j] for j in (k - 1, k, k + 1) if 0 <= j < len(ids)]
+                if any(a < b2 and a2 < b and fa2 != fa for cv in vecinas for (a2, b2, fa2, *_r) in occ.get(cv, ())):
+                    pegadas += 1
+                if fa == 'LILY':
+                    prev = [(fs2, v2) for (_, _, _, v2, fs2, _m) in occ.get(c, ()) if fs2 < a]
+                    if prev and max(prev)[1] == v:
+                        lirios += 1
+                if fa == 'MATSUMOTO':
+                    d = p.matsumoto_camas_separacion
+                    lun = pd.Timestamp(fs) - pd.Timedelta(days=pd.Timestamp(fs).weekday())
+                    for j in range(max(0, k - d), min(len(ids), k + d + 1)):
+                        if any(fa2 == 'MATSUMOTO' and v2 == v and lun - pd.Timedelta(days=7) <= pd.Timestamp(fs2) < lun
+                               for (_, _, fa2, v2, fs2, _m) in occ.get(ids[j], ())):
+                            matsu += 1
+                            break
+    fila = lambda r, d, n, det: {'Restriccion': r, 'Descripcion': d, 'Cumple': 'SI' if n == 0 else 'NO',  # noqa: E731
+                                 'Excepciones': n, 'Detalle': 'OK' if n == 0 else det}
+    return [
+        {'Restriccion': 'RF-17', 'Descripcion': 'Un producto no entra a un invernadero reservado por otro producto activo',
+         'Cumple': 'EN EL MOTOR', 'Excepciones': 'N/A',
+         'Detalle': 'Activo = con siembras programadas en la finca dentro del Ciclo Total mas largo de sus variedades'},
+        fila('RF-18', 'Cama vacia entre productos distintos y productos agrupados en el invernadero', pegadas,
+             f'{pegadas} camas del modelo junto a (o compartiendo cama con) otro producto al mismo tiempo'),
+        fila('RF-15', f'Matsumoto: misma variedad de la semana anterior a mas de {p.matsumoto_camas_separacion} camas',
+             matsu, f'{matsu} camas de Matsumoto cerca de la misma variedad de la semana anterior'),
+        fila('RF-16', 'Lirio: no repite la variedad de la ultima siembra de la cama', lirios,
+             f'{lirios} camas de lirio con la misma variedad que su siembra anterior'),
+    ]
+
+
 def _cumplimiento(m, tabla, capacidad, p):
     filas = []
     defs = [d for d in m['deficits_finales'].values() if d and d > 0.5]
@@ -392,8 +458,7 @@ def _cumplimiento(m, tabla, capacidad, p):
                   'Cumple': 'EN EL MOTOR', 'Excepciones': 'N/A',
                   'Detalle': 'Se aplica al elegir camas: ciclos por producto de SM_RTS.ReglasBasicasDetalles '
                              '(sin la tabla: valores PLACEHOLDER de Parametros)'})
-    filas.append({'Restriccion': 'R10', 'Descripcion': 'Buffer minimo (RF-18) entre productos distintos en la misma cama',
-                  'Cumple': 'NO IMPLEMENTADA', 'Excepciones': '-', 'Detalle': f'incluir_r10={p.incluir_r10}'})
+    filas.extend(_cumplimiento_mezcla(m, tabla, p))
     g = m['grupos_dias_luz']
     ok = g == sorted(g, reverse=True)
     filas.append({'Restriccion': 'RF-14', 'Descripcion': 'Grupos DiasLuz: mayor DiasLuz primero dentro de cada semana',
@@ -499,6 +564,26 @@ def armar_resultados(ins, m, p):
     }
 
 
+def _real_una_vez(df):
+    """Una finca-sector corrida en grupos (JARDINES: PERENNES, DIVERSIFICADOS, CRISANTEMOS) trae las
+    siembras REAL del sector en cada grupo. En el Excel consolidado quedan una sola vez, con la
+    finca-sector sin el grupo."""
+    if 'Origen' not in df.columns:
+        return df
+    es_real = df['Origen'] == 'REAL'
+    if not es_real.any():
+        return df
+    df = df.copy()
+    df.loc[es_real, 'FincaSector'] = df.loc[es_real, 'FincaSector'].str.replace(r'\s*\[.*\]$', '', regex=True)
+    # Un mismo ID puede venir como entero en un grupo y como decimal en otro (34131 vs 34131.0).
+    # Frente y posicion en el zigzag los calcula cada grupo (el sentido de llenado cambia entre perennes y
+    # ciclicos): no cuentan para saber si es la misma siembra; queda la del primer grupo.
+    cols = [c for c in df.columns if c not in ('Frente', 'OrdenFrente', 'PosicionZigzag')]
+    llave = df[cols].apply(lambda s: s.map(lambda v: int(v) if isinstance(v, float) and v.is_integer() else v)).astype(str)
+    repetida = es_real & llave.duplicated()
+    return df[~repetida].reset_index(drop=True)
+
+
 def exportar_excel(ruta, resultados, reporte_validaciones, validacion_parametros):
     """Un solo Excel con todas las fincas: cada hoja lleva la columna FincaSector."""
     hojas = {'Resumen_Corrida': pd.DataFrame([r['resumen'] for r in resultados.values()]),
@@ -509,7 +594,7 @@ def exportar_excel(ruta, resultados, reporte_validaciones, validacion_parametros
         partes = [r[hoja].assign(FincaSector=fs)[['FincaSector'] + list(r[hoja].columns)]
                   for fs, r in resultados.items() if r[hoja] is not None and len(r[hoja])]
         if partes:
-            hojas[hoja] = pd.concat(partes, ignore_index=True)
+            hojas[hoja] = _real_una_vez(pd.concat(partes, ignore_index=True))
     with pd.ExcelWriter(ruta, engine='openpyxl') as writer:
         for hoja in HOJAS_EXCEL:
             df = hojas.get(hoja)
