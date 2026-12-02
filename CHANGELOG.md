@@ -1,5 +1,15 @@
 # Historial de versiones
 
+## 2026-12-02 — Reempaque respeta el alistamiento
+- El reempaque dentro del invernadero (`_reasignar_por_bloque`) comparaba la semana del descarte real con
+  la semana de **siembra**. En perennes (5 semanas de alistamiento) podia alistar camas que aun tenian
+  cultivo real. Caso: VALMAR invernadero 17, semana 30-2027, camas 1A-2B con ATOMIC hasta el 28-jun y
+  alistamiento desde el 21-jun; las camas libres eran 115A y 115B.
+- Ahora compara contra la semana de inicio del **alistamiento** (se mantiene la tolerancia semanal) y usa
+  el mismo dia de liberacion que el motor (`AlistarMismoDiaDescarte`). Las asignaciones del modelo
+  ocupan la cama desde el alistamiento, no desde la siembra.
+- Nueva prueba `tests/prueba_reempaque.py` con el caso de VALMAR.
+
 ## 2026-12-02 — Llenado frenteado desde la 1A (RF-13)
 - `sentido_llenado` pasa a `'ascendente'` por defecto: todos los invernaderos se llenan 1A, 1B, 2A, 2B, ...
   como dice RF-13 del discovery (confirmado con el usuario). `'historico'` queda como opcion.

@@ -16,6 +16,7 @@ src/ruta_siembra/
     resultados.py                   paso 6: reasignación, estado semanal, cumplimiento, Excel
     salida_sql.py                   paso 7: tablas ml_models.SiembraEjecucionModelo / Detalle
 tests/prueba_sintetica.py           prueba de punta a punta con datos inventados (sin base de datos)
+tests/prueba_reempaque.py           reempaque en el invernadero frente al alistamiento (caso VALMAR)
 salidas/                            Excel de cada corrida (no se versiona)
 ```
 
@@ -31,7 +32,7 @@ salidas/                            Excel de cada corrida (no se versiona)
 5. Para escribir en el servidor, poner `ESCRIBIR_EN_SERVIDOR = True` (reemplaza todo el contenido de
    las tablas `ml_models` con las fincas de la corrida).
 
-Después de cambiar algo en `src/`, correr `python tests/prueba_sintetica.py` para revisar que el
+Después de cambiar algo en `src/`, correr `python tests/prueba_sintetica.py` y `python tests/prueba_reempaque.py` para revisar que el
 proceso sigue funcionando.
 
 ## Supuestos pendientes de validar con negocio

@@ -170,9 +170,10 @@ def _reasignar_por_bloque(tabla, m):
 
     Orden de llenado dentro del invernadero: semana de siembra -> Dias Luz (mayor primero) -> variedad.
     Cada siembra toma la primera cama disponible. La disponibilidad frente al cultivo anterior
-    (HISTORICO/REAL) se mide por semana: una cama cuyo descarte cae en la misma semana ISO de la
-    siembra cuenta como disponible (el programa es semanal; el descarte dia a dia de cada cama no
-    debe partir el invernadero en mosaico)."""
+    (HISTORICO/REAL) se mide por semana: una cama que se libera en la misma semana ISO en que empieza
+    el alistamiento de la siembra cuenta como disponible (el programa es semanal; el descarte dia a dia
+    de cada cama no debe partir el invernadero en mosaico). Se compara contra el inicio del
+    alistamiento, no contra la siembra: en perennes el alistamiento es de varias semanas."""
     if tabla.empty:
         return pd.DataFrame(columns=COLS_ASIGNACION), pd.DataFrame(
             columns=['SiembraUID', 'Invernadero', 'Variedad', 'AreaSinReasignar'])
@@ -187,6 +188,11 @@ def _reasignar_por_bloque(tabla, m):
     compromisos['_semana'] = compromisos['FechaSiembra'].apply(_lunes)
     compromisos = compromisos.sort_values(['_semana', 'DiasLuz', 'Variedad', 'FechaSiembra', 'SiembraUID'],
                                           ascending=[True, False, True, True, True], kind='stable')
+
+    # Inicio de la ocupacion de cada siembra = inicio del alistamiento (si falta, la siembra).
+    compromisos['_ini_ocup'] = compromisos['FechaInicioAlistamiento'].fillna(compromisos['FechaSiembra'])
+    compromisos['_semana_ini'] = compromisos['_ini_ocup'].apply(_lunes)
+    dia_libre = m.get('dia_libre', pd.Timedelta(days=1))
 
     cama_nombre = dict(zip(m['InfoCamas_idx']['CamaInvernaderoID'], m['InfoCamas_idx']['Cama']))
     reasignaciones, alertas = [], []
@@ -213,7 +219,7 @@ def _reasignar_por_bloque(tabla, m):
         ocupacion = defaultdict(list)
         for cid in camas_h:
             for (ini, fin) in m['calendario_camas'].get(m['cama_id_to_key'].get(cid), []):
-                ocupacion[cid].append((ini, fin, areas_h[cid], _lunes(fin)))
+                ocupacion[cid].append((ini, fin, areas_h[cid], _lunes(fin + dia_libre)))
 
         for c in compromisos[compromisos['Invernadero'] == h].to_dict('records'):
             densidad = c['PlantasTotales'] / c['AreaNecesaria'] if c['AreaNecesaria'] > 0 else 0
@@ -225,16 +231,16 @@ def _reasignar_por_bloque(tabla, m):
                 for (i2, f2, a, sem_lib) in ocupacion[cid]:
                     if i2 >= c['FechaFinOcupacion']:
                         continue
-                    # cultivo anterior: bloquea si se descarta en una semana posterior a la de siembra;
-                    # asignacion del modelo: bloquea si se cruza en fechas.
-                    if (sem_lib > c['_semana']) if sem_lib is not None else (c['FechaSiembra'] < f2):
+                    # cultivo anterior: bloquea si se libera en una semana posterior a la del inicio del
+                    # alistamiento; asignacion del modelo: bloquea si se cruza en fechas (con alistamiento).
+                    if (sem_lib > c['_semana_ini']) if sem_lib is not None else (c['_ini_ocup'] < f2):
                         ocupado += a
                 libre = max(0.0, area_cama - ocupado)
                 if libre <= 1e-6:
                     pos += 1
                     continue
                 usar = min(restante, libre)
-                ocupacion[cid].append((c['FechaSiembra'], c['FechaFinOcupacion'], usar, None))
+                ocupacion[cid].append((c['_ini_ocup'], c['FechaFinOcupacion'], usar, None))
                 reasignaciones.append({
                     'SiembraUID': c['SiembraUID'], 'ProgramacionSiembraID': c['ProgramacionSiembraID'],
                     'DetalleID': c['DetalleID'], 'Finca': c['Finca'], 'Sector': c['Sector'], 'Invernadero': h,

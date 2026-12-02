@@ -631,5 +631,5 @@ def ejecutar_motor(ins, p, verbose=True):
         'calendario_camas': calendario_camas, 'cama_id_to_key': cama_id_to_key, 'cama_key_to_id': cama_key_to_id,
         'invernadero_previo_en_frente': invernadero_previo_en_frente, 'orden_grupo': orden_grupo,
         'reglas_mezcla': mezcla, 'occ_fam_por_cama': dict(occ_fam_por_cama), 'occ_fam_inicial': occ_fam_inicial,
-        'familias_mezcla': familias,
+        'familias_mezcla': familias, 'dia_libre': dia_libre,
     }
