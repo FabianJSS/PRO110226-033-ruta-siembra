@@ -1,5 +1,11 @@
 # Historial de versiones
 
+## 2026-12-02 — Llenado frenteado desde la 1A (RF-13)
+- `sentido_llenado` pasa a `'ascendente'` por defecto: todos los invernaderos se llenan 1A, 1B, 2A, 2B, ...
+  como dice RF-13 del discovery (confirmado con el usuario). `'historico'` queda como opcion.
+- Calafate Produccion Perennes: 20 de 29 invernaderos tienen camas de un solo lado (confirmado como real);
+  en esos el llenado es 1A, 2A, 3A, ... (o 1B, 2B, ...).
+
 ## 2026-11-26 — Mezcla de productos en el invernadero (RF-15 a RF-18)
 - **RF-17.** Un producto nuevo no entra a un invernadero donde hay otro producto activo, es decir, con
   siembras programadas en la finca dentro de su horizonte. El horizonte es el Ciclo Total más largo de

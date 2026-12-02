@@ -53,10 +53,10 @@ class Parametros:
     orden_lookback: int = 0                # posiciones que el frente puede regresar (0 = nunca)
     alistar_mismo_dia_descarte: bool = False  # True: la cama se puede alistar el mismo dia del descarte real
     # Sentido de llenado de las camas dentro de cada invernadero (ciclicos):
+    #   'ascendente' -> siempre 1A, 1B, 2A, 2B, ... frenteado (RF-13 del discovery). Por defecto.
     #   'historico'  -> el mismo de las siembras reales de ese invernadero (1A hacia arriba, o de la ultima
     #                   cama hacia la 1A). Evita chocar con el orden en que se libera el cultivo anterior.
-    #   'ascendente' -> siempre 1A, 1B, 2A, ... (RF-13 literal).
-    sentido_llenado: str = 'historico'
+    sentido_llenado: str = 'ascendente'
 
     # Dias Luz: de donde sale el valor por variedad.
     #   'sintetico'  -> aleatorio entre dias_luz_min y dias_luz_max, fijo por variedad (semilla). PLACEHOLDER.
