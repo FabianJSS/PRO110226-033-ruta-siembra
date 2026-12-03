@@ -5,7 +5,7 @@ Las siembras con problema se listan en `siembras_con_error` para saber que carga
 """
 import pandas as pd
 
-from .transformaciones import parametros_requeridos
+from .transformaciones import FUENTE_PROYECCION, parametros_requeridos
 
 _COLS_SIEMBRA = ['ProgramacionSiembraID', 'DetalleID', 'idTipoProgramaVariedad',
                  'idTipoProgramaVariedadProduccion', 'nombreUnico', 'FechaSiembra', 'SemanaISO']
@@ -30,11 +30,13 @@ def validar_finca(ins, p):
 
     for aviso in ins['avisos']:
         filas.append(_fila(ins, 'AVISO', 'Transformacion', '', aviso))
+    for aviso in ins.get('provisionales', []):
+        filas.append(_fila(ins, 'AVISO', 'PROVISIONAL', '', aviso))
 
     # --- Siembras programadas ---------------------------------------------------------------
     if sh.empty:
         filas.append(_fila(ins, 'ERROR', 'Siembras programadas', 0,
-                           f"No hay siembras PROGRAMADA de {p.producto} desde la semana actual"))
+                           f"No hay siembras PROGRAMADA de {', '.join(ins['Productos'])} desde la semana actual"))
     sin_id = sh[sh['idTipoProgramaVariedadProduccion'].isna()]
     if not sin_id.empty:
         filas.append(_fila(ins, 'ERROR', 'ID de produccion (crosswalk)', len(sin_id),
@@ -48,9 +50,27 @@ def validar_finca(ins, p):
 
     # --- Alistamiento (RNF-01) ----------------------------------------------------------------
     alist = ins['Alistamiento']
-    vigente = alist[(alist['Producto'] == p.producto) & (alist['Estado'] == 1)]
-    if vigente.empty:
-        filas.append(_fila(ins, 'ERROR', 'Alistamiento', 0, f"Falta Alistamiento vigente para {p.producto}"))
+    con_programas = set(sh['ClaseProducto'].astype(str).str.strip()) if 'ClaseProducto' in sh.columns else None
+    for prod, (dias, fuente) in ins['alistamiento'].items():
+        if fuente == 'Manual':  # ciclicos: la tabla debe tener el producto vigente aunque se usen los dias manuales
+            if alist[(alist['Producto'] == prod) & (alist['Estado'] == 1)].empty:
+                if con_programas is not None and prod not in con_programas:
+                    filas.append(_fila(ins, 'AVISO', 'Alistamiento', 0,
+                                       f"Falta Alistamiento vigente para {prod} (sin siembras programadas en el "
+                                       f"horizonte; se exigira cuando las tenga)"))
+                elif ins.get('provisional'):
+                    filas.append(_fila(ins, 'AVISO', 'PROVISIONAL', '',
+                                       f"Alistamiento: {prod} no esta en pa_ConsultaAlistamientoModeloRutaSiembra; "
+                                       f"se usan {dias} dias"))
+                else:
+                    filas.append(_fila(ins, 'ERROR', 'Alistamiento', 0, f"Falta Alistamiento vigente para {prod}"))
+        elif dias is None:
+            filas.append(_fila(ins, 'ERROR', 'Alistamiento', 0,
+                               f"Falta Alistamiento vigente para {prod} (ni en la tabla ni provisional)"))
+        elif fuente == 'Provisional':
+            filas.append(_fila(ins, 'AVISO', 'Alistamiento provisional', '',
+                               f"{prod}: {dias // 7} semanas provisionales (no esta en "
+                               f"pa_ConsultaAlistamientoModeloRutaSiembra)"))
 
     # --- Orden de invernaderos y camas --------------------------------------------------------
     if ins['Orden'].empty:
@@ -107,12 +127,12 @@ def validar_finca(ins, p):
         siembras_err.append(_siembras(ins, sin_regla, 'Sin reglas basicas'))
 
     # Detalle de los parametros que no salieron exactos (hoja Validacion_Parametros)
-    if p.fuente_dias_luz == 'sintetico':
+    if p.fuente_dias_luz == 'sintetico' and ins.get('aplica_dias_luz', ins['TipoProducto'] == 1):
         filas.append(_fila(ins, 'AVISO', 'Dias Luz', '',
                            f'Dias Luz SINTETICO: aleatorio {p.dias_luz_min}-{p.dias_luz_max} fijo por variedad '
                            f'(semilla {p.semilla}). Para usar parametros dinamicos: fuente_dias_luz="parametros"'))
     detalle = []
-    for nombre, col in parametros_requeridos(p).items():
+    for nombre, col in parametros_requeridos(p, 1 if ins.get('aplica_dias_luz', ins['TipoProducto'] == 1) else 2).items():
         no_ex = param[param[f'Fuente{col}'] != 'Exacto']
         detalle.append(no_ex.assign(Parametro=nombre, ValorUsado=no_ex[col], Fuente=no_ex[f'Fuente{col}'],
                                     Detalle=no_ex[f'Detalle{col}'])[
@@ -123,6 +143,13 @@ def validar_finca(ins, p):
     if n_no_exacto:
         filas.append(_fila(ins, 'AVISO', 'Parametros no exactos', n_no_exacto,
                            'Combinaciones variedad x semana x invernadero que usaron un respaldo (hoja Validacion_Parametros)'))
+
+    de_proyeccion = validacion_parametros[validacion_parametros['Fuente'] == FUENTE_PROYECCION]
+    if not de_proyeccion.empty:
+        variedades = sorted(de_proyeccion['Variedad'].dropna().astype(str).unique())
+        filas.append(_fila(ins, 'AVISO', 'Parametros de PROYECCION', len(variedades),
+                           'Variedades sin parametros de produccion que usaron los del invernadero PROYECCION '
+                           f"({', '.join(sorted(de_proyeccion['Parametro'].unique()))}): {', '.join(variedades)}"))
 
     siembras_err = pd.concat(siembras_err, ignore_index=True) if siembras_err else pd.DataFrame()
     return filas, siembras_err, validacion_parametros

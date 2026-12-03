@@ -120,6 +120,9 @@ def probar(fuente_dias_luz, hoy):
     assert (res['PlantasAsignadas'] > 0).all()
     assert not r['problemas'], r['problemas']
     assert len(r['modelo']) > 0 and len(r['detalle']) > 0
+    for fs, x in r['salida'].items():   # llenado continuo: sin semanas fuera de orden ni camas vacias en medio
+        assert x['Llenado_Continuo'].empty, (fs, x['Llenado_Continuo'])
+        assert 'Siembras_Real_Programado' in r['hojas']
     print('Hojas:', r['hojas'])
 
     # 2) Falta un parametro de una variedad en CAMPO VERDE: debe detenerse con ERROR

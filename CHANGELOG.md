@@ -1,5 +1,82 @@
 # Historial de versiones
 
+## 2026-12-02 — Reempaque respeta el alistamiento
+- El reempaque dentro del invernadero (`_reasignar_por_bloque`) comparaba la semana del descarte real con
+  la semana de **siembra**. En perennes (5 semanas de alistamiento) podia alistar camas que aun tenian
+  cultivo real. Caso: VALMAR invernadero 17, semana 30-2027, camas 1A-2B con ATOMIC hasta el 28-jun y
+  alistamiento desde el 21-jun; las camas libres eran 115A y 115B.
+- Ahora compara contra la semana de inicio del **alistamiento** (se mantiene la tolerancia semanal) y usa
+  el mismo dia de liberacion que el motor (`AlistarMismoDiaDescarte`). Las asignaciones del modelo
+  ocupan la cama desde el alistamiento, no desde la siembra.
+- Nueva prueba `tests/prueba_reempaque.py` con el caso de VALMAR.
+
+## 2026-12-02 — Llenado frenteado desde la 1A (RF-13)
+- `sentido_llenado` pasa a `'ascendente'` por defecto: todos los invernaderos se llenan 1A, 1B, 2A, 2B, ...
+  como dice RF-13 del discovery (confirmado con el usuario). `'historico'` queda como opcion.
+- Calafate Produccion Perennes: 20 de 29 invernaderos tienen camas de un solo lado (confirmado como real);
+  en esos el llenado es 1A, 2A, 3A, ... (o 1B, 2B, ...).
+
+## 2026-11-26 — Mezcla de productos en el invernadero (RF-15 a RF-18)
+- **RF-17.** Un producto nuevo no entra a un invernadero donde hay otro producto activo, es decir, con
+  siembras programadas en la finca dentro de su horizonte. El horizonte es el Ciclo Total más largo de
+  sus variedades; en perennes se topa en 40 semanas. Si el otro producto ya no tiene programas (ej.
+  marigold por estacionalidad), pueden compartir el invernadero.
+- **RF-18.** Al compartir, cada producto queda en un solo bloque de camas, con al menos una cama vacía
+  entre productos distintos y sin compartir cama. Se aplica también dentro del MILP (binarias por cama
+  y producto; a lo sumo un producto nuevo por invernadero y semana).
+- **RF-15.** Matsumoto no se siembra a 4 camas o menos de la misma variedad sembrada la semana anterior
+  en el invernadero. **RF-16.** Lirio no repite la variedad de la última siembra de la cama.
+- Productos que se pueden revolver (`familias_mezcla`): KALE / KALE SPRAY y ROSE / SPRAY ROSE. DISBUD /
+  POMPON y ALSTROEMERIA / ALSTROEMERIA CHARMELIA son productos distintos (confirmado por negocio).
+- El reempaque final deja la asignación del MILP en invernaderos con varios productos o con Lily /
+  Matsumoto. `Cumplimiento_Restricciones` cuenta excepciones de RF-15, RF-16 y RF-18.
+- Las camas que tomó un grupo anterior (RF-11) ahora llevan su producto (antes la racha R7/R8 las
+  veía sin producto).
+- Se apaga por finca con `'ReglasMezcla': False`.
+- Excel consolidado: las siembras REAL de una finca-sector corrida en grupos (JARDINES) salen una sola
+  vez (antes se repetian una vez por grupo), con la finca-sector sin el grupo.
+
+## 2026-11-12 — Llenado continuo, JARDINES provisional y corrida por grupos
+- **Llenado continuo del invernadero (cíclicos).** El empaque final ya no arma bloques por variedad:
+  dentro de cada invernadero llena cama por cama por semana de siembra → Días Luz (mayor primero) →
+  variedad, sin dejar camas vacías en medio. La disponibilidad frente al cultivo anterior se mide por
+  semana (una cama que se descarta en la misma semana ISO de la siembra cuenta como disponible).
+- **Sentido de llenado por invernadero** (`sentido_llenado='historico'`): cada invernadero se llena en
+  el mismo sentido de sus siembras reales (1A hacia arriba, o de la última cama hacia la 1A). En
+  CALAFATE 16 de 17 invernaderos van de la última cama hacia la 1A. `'ascendente'` vuelve a RF-13 literal.
+- Nueva verificación **RF-13** en `Cumplimiento_Restricciones` y hoja `Llenado_Continuo` (semanas fuera
+  de orden y camas vacías en medio). CALAFATE cíclicos y CAMPO VERDE: 0 casos, sin déficit.
+- **JARDINES** (provisional): tres grupos sobre las mismas camas en el orden de RF-11 — PERENNES →
+  DIVERSIFICADOS → CRISANTEMOS (POMPON y DISBUD). `corrida.ejecutar_todas` corre las fincas en orden
+  y cada grupo respeta las camas que ya tomó el anterior (`Grupo` en la configuración de la finca).
+- **Modo `Provisional`** por finca: mientras falten datos, se usan reemplazos temporales que salen
+  como AVISO `PROVISIONAL` en la validación. Al quitar la llave se vuelven a exigir los datos reales.
+  - Orden de invernaderos: si no hay, un frente por rotación (primero los sembrados hace más tiempo).
+  - Zonas por producto: cada producto solo va a invernaderos donde ya se ha sembrado.
+  - Reglas básicas: no se exige tipo de invernadero ni luz; no se aplican ciclos consecutivos / descanso.
+  - Alistamiento: cíclicos 4 días; perennes 5 semanas (`alistamiento_semanas_perennes_default`).
+  - Parámetros: si la variedad no tiene de producción, los del invernadero PROYECCION.
+- `DiasLuz: False` por finca/grupo: sin agrupación por Días Luz (diversificados).
+- La hoja de estado semanal solo trae los invernaderos de la corrida (del grupo, si hay grupos).
+
+## 2026-11-10 — Perennes: CALAFATE PRODUCCION PERENNES y VALMAR (rama perennes-valmar-calafate)
+- Por finca: `TipoProducto` (1 cíclicos, 2 perennes) y `Productos` (ClaseProducto de las PROGRAMADA).
+- Parámetros de perennes con `pa_ConsultaParametroDinamicoModeloRutaSiembra @prmTipoProducto=2`;
+  `Ciclo Total Semana` se pasa a días (×7). Los cíclicos se piden con `@prmTipoProducto=1`.
+- El producto solo filtra las PROGRAMADA: las HISTORICO/REAL de todo el sector ocupan camas.
+- Alistamiento de perennes: tabla si tiene Semanas > 0; si no, provisional (ALSTROEMERIA y
+  CHARMELIA 5 semanas, ROSE y SPRAY ROSE 7) con AVISO. Cíclicos siguen con los 4 días manuales.
+- Perennes: sin exigencia de luz, sin agrupación por Días Luz (RF-14 es solo crisantemos) y el
+  frente recorre el orden buscando camas libres (sin la regla de no saltar ni el 25% libre).
+- Parámetros: nuevo respaldo provisional "Invernadero de la finca sin orden" (antes de "Sin dato").
+- Perennes (acuerdo con el usuario, 2026-11-11): si la variedad no tiene parámetros de producción,
+  se toman los del invernadero PROYECCION (con el ID de proyección de la variedad). Queda AVISO
+  "Parametros de PROYECCION" con las variedades y en la hoja Validacion_Parametros.
+- Nueva hoja `Siembras_Real_Programado`: siembras REAL del sector + PROGRAMADA asignadas por el
+  modelo + PROGRAMADA SIN CAMA (plantas faltantes). Columnas de año/semana ISO de siembra y de
+  descarte (`AnoSiembra`, `SemSiembra`, `AnoDescarte`, `SemDescarte`), `FechaDesbotone` (REAL) y la
+  cama separada en `NroCama` y `Tabla` (A/B). Asignaciones y la salida a SQL no cambian.
+
 ## 2026-11-10 — Orden de invernaderos solo desde PRODUCCIONS
 - El orden de invernaderos se toma únicamente de `SM_RTS.pa_ConsultaOrdenInvernaderoModeloRutaSiembra`
   en `SERVIDOR_SM_RTS` (PRODUCCIONS). Se quitaron los respaldos PRUEBASF2 y
