@@ -5,7 +5,8 @@ Las siembras con problema se listan en `siembras_con_error` para saber que carga
 """
 import pandas as pd
 
-from .transformaciones import FUENTE_PROYECCION, parametros_requeridos
+from .transformaciones import (FUENTE_DIAS_LUZ_NO_APLICA, FUENTE_DIAS_LUZ_NO_CRISANTEMO, FUENTE_DIAS_LUZ_SINTETICO, FUENTE_PROYECCION,
+                               parametros_requeridos)
 
 _COLS_SIEMBRA = ['ProgramacionSiembraID', 'DetalleID', 'idTipoProgramaVariedad',
                  'idTipoProgramaVariedadProduccion', 'nombreUnico', 'FechaSiembra', 'SemanaISO']
@@ -105,7 +106,6 @@ def validar_finca(ins, p):
     if not con_id.empty and ins['invernaderos_finca']:
         llaves = list(zip(con_id['idTipoProgramaVariedadProduccion'].astype(int), con_id['SemanaISO'].astype(int)))
         for col, nombre in (('CicloTotal', 'Ciclo Total'), ('Densidad', 'Densidad'), ('DiasLuz', 'Dias Luz')):
-            # (en modo sintetico Dias Luz siempre tiene valor, asi que no genera errores)
             n_inv = (param.dropna(subset=[col])
                      .groupby(['idTipoProgramaVariedadProduccion', 'SemanaISO'])['Invernadero'].nunique())
             sin_param = con_id[[n_inv.get(k, 0) == 0 for k in llaves]]
@@ -126,23 +126,40 @@ def validar_finca(ins, p):
                            'Siembras de variedades sin reglas de compatibilidad (tipo de invernadero, cama, orillera)'))
         siembras_err.append(_siembras(ins, sin_regla, 'Sin reglas basicas'))
 
+    # RF-06/RF-07: los ciclos consecutivos / de descanso no tienen valor por defecto.
+    if 'TieneReglaCiclos' in reglas.columns:
+        sin_ciclos_ids = set(reglas.loc[~reglas['TieneReglaCiclos'], 'idTipoProgramaVariedad'].astype(int))
+        sin_ciclos = con_id[con_id['idTipoProgramaVariedadProduccion'].astype(int).isin(sin_ciclos_ids)]
+        if not sin_ciclos.empty:
+            variedades = sorted(sin_ciclos['nombreUnico'].dropna().astype(str).unique())
+            filas.append(_fila(ins, 'ERROR', 'Sin ciclos consecutivos / descanso', len(sin_ciclos),
+                               f"{len(variedades)} variedades sin regla en SM_RTS.ReglasBasicasDetalles: "
+                               f"{', '.join(variedades)}"))
+            siembras_err.append(_siembras(ins, sin_ciclos, 'Sin ciclos consecutivos / descanso'))
+
     # Detalle de los parametros que no salieron exactos (hoja Validacion_Parametros)
-    if p.fuente_dias_luz == 'sintetico' and ins.get('aplica_dias_luz', ins['TipoProducto'] == 1):
-        filas.append(_fila(ins, 'AVISO', 'Dias Luz', '',
-                           f'Dias Luz SINTETICO: aleatorio {p.dias_luz_min}-{p.dias_luz_max} fijo por variedad '
-                           f'(semilla {p.semilla}). Para usar parametros dinamicos: fuente_dias_luz="parametros"'))
+    sint = param[param['FuenteDiasLuz'] == FUENTE_DIAS_LUZ_SINTETICO] if 'FuenteDiasLuz' in param else param.iloc[0:0]
+    if not sint.empty:
+        variedades = sorted(sint['Variedad'].dropna().astype(str).unique())
+        filas.append(_fila(ins, 'AVISO', 'Dias Luz sintetico', len(variedades),
+                           f"Variedades que requieren luz sin 'Dias Luz' en la base: valor aleatorio "
+                           f"{p.dias_luz_min}-{p.dias_luz_max} fijo por variedad: {', '.join(variedades)}"))
     detalle = []
-    for nombre, col in parametros_requeridos(p, 1 if ins.get('aplica_dias_luz', ins['TipoProducto'] == 1) else 2).items():
-        no_ex = param[param[f'Fuente{col}'] != 'Exacto']
+    for nombre, col in parametros_requeridos(p, ins.get('aplica_dias_luz', ins['TipoProducto'] == 1)).items():
+        no_ex = param[~param[f'Fuente{col}'].isin(['Exacto', FUENTE_DIAS_LUZ_NO_APLICA, FUENTE_DIAS_LUZ_NO_CRISANTEMO])]
         detalle.append(no_ex.assign(Parametro=nombre, ValorUsado=no_ex[col], Fuente=no_ex[f'Fuente{col}'],
                                     Detalle=no_ex[f'Detalle{col}'])[
             ['Variedad', 'idTipoProgramaVariedadProduccion', 'SemanaISO', 'Invernadero',
              'Parametro', 'ValorUsado', 'Fuente', 'Detalle']])
     validacion_parametros = pd.concat(detalle, ignore_index=True).assign(FincaSector=ins['FincaSector'])
     n_no_exacto = len(validacion_parametros)
-    if n_no_exacto:
+    if n_no_exacto and p.parametros_con_respaldo:
         filas.append(_fila(ins, 'AVISO', 'Parametros no exactos', n_no_exacto,
                            'Combinaciones variedad x semana x invernadero que usaron un respaldo (hoja Validacion_Parametros)'))
+    elif n_no_exacto:
+        filas.append(_fila(ins, 'AVISO', 'Invernaderos sin parametro exacto', n_no_exacto,
+                           'Combinaciones variedad x semana x invernadero sin el dato exacto: la siembra no puede ir a '
+                           'ese invernadero (hoja Validacion_Parametros)'))
 
     de_proyeccion = validacion_parametros[validacion_parametros['Fuente'] == FUENTE_PROYECCION]
     if not de_proyeccion.empty:
