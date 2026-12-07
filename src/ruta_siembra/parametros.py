@@ -18,13 +18,18 @@ class Parametros:
     #   'Grupo' = nombre corto cuando una finca-sector se corre en varios grupos de productos sobre las
     #       mismas camas (ej. PERENNES, DIVERSIFICADOS, CRISANTEMOS). Se corren en el orden de la lista
     #       (RF-11) y cada grupo respeta las camas que ya tomo el anterior.
-    #   'DiasLuz' = True/False: agrupar por Dias Luz (RF-14, solo crisantemos). Por defecto True en ciclicos.
-    #   'ReglasSMRTS' = True: zonas por producto (SM_RTS.ProductoInvernaderoDetalle) y luz / ciclos por
-    #       variedad (SM_RTS.ReglasBasicasDetalles) en lugar de los valores sinteticos.
+    #   'DiasLuz' = True/False: agrupar por Dias Luz (RF-14, solo crisantemos). Por defecto True en ciclicos;
+    #       los grupos que no son de crisantemos (JARDINES DIVERSIFICADOS) llevan 'DiasLuz': False. Dentro del
+    #       grupo, solo las variedades con Luz en SM_RTS.ReglasBasicasDetalles.
+    #   'ReglasSMRTS' = True: zonas por producto (SM_RTS.ProductoInvernaderoDetalle) y luz por variedad
+    #       (SM_RTS.ReglasBasicasDetalles). Los ciclos consecutivos / descanso salen de esa tabla en todas las fincas.
     #   'FrenteSinSaltos' = False: el frente puede saltar invernaderos con cultivo anterior (por defecto
     #       True en ciclicos). Para fincas cuyos frentes son zonas de varios productos (JARDINES).
-    #   'Provisional' = True mientras la finca no tenga cargados orden de invernaderos, alistamiento,
-    #       reglas basicas o parametros. Cada dato faltante se reemplaza por uno temporal y queda como
+    #   'UmbralMinoritaria' = 0.02: despues del motor, una variedad con 2% o menos de las plantas de una cama
+    #       (en la misma semana de siembra) no se siembra ahi; ese espacio lo completa la variedad mayoritaria
+    #       de la cama (acuerdo con negocio para CALAFATE ciclicos y CAMPO VERDE POMPON). Hoja Ajuste_Minoritarias.
+    #   'Provisional' = True mientras la finca no tenga cargados orden de invernaderos, alistamiento o zonas
+    #       por producto (los parametros y los ciclos siempre se exigen reales). Cada dato faltante se reemplaza por uno temporal y queda como
     #       AVISO 'PROVISIONAL' en la validacion (ver transformaciones.preparar_finca). Cuando el usuario
     #       cargue todo, se quita la llave y la corrida vuelve a exigir los datos reales.
     fincas: list = field(default_factory=list)
@@ -58,17 +63,21 @@ class Parametros:
     #                   cama hacia la 1A). Evita chocar con el orden en que se libera el cultivo anterior.
     sentido_llenado: str = 'ascendente'
 
-    # Dias Luz: de donde sale el valor por variedad.
-    #   'sintetico'  -> aleatorio entre dias_luz_min y dias_luz_max, fijo por variedad (semilla). PLACEHOLDER.
-    #   'parametros' -> parametro dinamico 'Dias Luz' de pa_ConsultaParametroDinamicoModeloRutaSiembra.
-    fuente_dias_luz: str = 'sintetico'
+    # Solo datos reales (desde 2026-12-07, acuerdo con negocio para las 5 fincas-sector):
+    #   - Dias Luz (RF-14, solo crisantemos): variedades que requieren luz (Luz en ReglasBasicasDetalles). Parametro
+    #     dinamico 'Dias Luz'; si la variedad no lo tiene en la base, SINTETICO (excepcion confirmada por negocio
+    #     el 2026-12-07): aleatorio entre dias_luz_min y dias_luz_max, fijo por variedad (semilla), con AVISO.
+    #   - Ciclo Total y Densidad: el valor exacto de la variedad x semana x invernadero. Si un invernadero no
+    #     tiene el dato, la siembra no va a ese invernadero; si ninguno lo tiene, la validacion da ERROR.
+    #   - Ciclos consecutivos y de descanso (RF-06/RF-07): SM_RTS.ReglasBasicasDetalles; variedad sin regla = ERROR.
+    # parametros_con_respaldo = True vuelve a llenar los huecos de Ciclo Total, Densidad y Dias Luz con
+    # respaldos (mediana de otros invernaderos, otra semana, invernadero PROYECCION, catalogo de densidad).
+    parametros_con_respaldo: bool = False
     semilla: int = 42
     dias_luz_min: int = 15
     dias_luz_max: int = 19
 
-    # Reglas basicas sinteticas (PLACEHOLDER hasta tener fuente real)
-    ciclos_consecutivos: int = 3
-    ciclos_descanso: int = 2
+    # Reglas basicas que aun no tienen fuente (PLACEHOLDER) en fincas sin 'ReglasSMRTS'
     variedades_no_orillera: tuple = ('SOLEADO',)
     tipo_invernadero_requerido: str = 'ALTO'
 

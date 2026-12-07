@@ -17,7 +17,7 @@ HOJAS_EXCEL = [
     'Frente_por_Semana', 'Asignaciones',
     'Validacion_Capacidad', 'Alertas_Insuficiencia', 'Resumen_Invernadero', 'Resultado_Grupos_DiasLuz',
     'Estado_Semanal_Camas', 'Estado_Semanal_Largo', 'Cumplimiento_Restricciones', 'Dias_Entre_Siembras',
-    'Llenado_Continuo', 'Alertas_Reasignacion',
+    'Llenado_Continuo', 'Alertas_Reasignacion', 'Ajuste_Minoritarias',
 ]
 
 
@@ -262,6 +262,56 @@ def _reasignar_por_bloque(tabla, m):
             pd.DataFrame(alertas, columns=['SiembraUID', 'Invernadero', 'Variedad', 'AreaSinReasignar']))
 
 
+COLS_AJUSTE_MINORITARIAS = [
+    'Invernadero', 'Cama', 'idCamaInvernadero', 'FechaSiembra', 'PlantasCama', 'VariedadRetirada',
+    'SiembraUIDRetirada', 'ProgramacionSiembraIDRetirada', 'PlantasRetiradas', 'PorcentajeDeLaCama',
+    'VariedadQueCompleta', 'SiembraUIDQueCompleta', 'ProgramacionSiembraIDQueCompleta', 'PlantasAgregadas',
+]
+
+
+def _ajustar_minoritarias(tabla, umbral, m):
+    """Despues del motor (no cambia el MILP): en cada cama y semana de siembra, una variedad con `umbral`
+    (ej. 0.02) o menos de las plantas de la cama no se siembra ahi; su espacio lo toma la variedad
+    mayoritaria de la cama (operativamente no se siembran 2 plantas en una cama de 4.000).
+    Las plantas retiradas quedan sin sembrar y la siembra mayoritaria recibe plantas de mas, a su densidad.
+    Solo se mezclan variedades del mismo producto. Devuelve (tabla ajustada, detalle)."""
+    if not umbral or tabla.empty:
+        return tabla, pd.DataFrame(columns=COLS_AJUSTE_MINORITARIAS)
+    prod = {i: str(s.get('ClaseProducto', '')).strip() for i, s in m['siembras_dict'].items()}
+    t = tabla.reset_index(drop=True).copy()
+    t['_prod'] = t['SiembraUID'].map(prod)
+    t['_sem'] = t['FechaSiembra'].apply(_lunes)
+    quitar, detalle = [], []
+    for (cid, _sem, _prod), g in t.groupby(['idCamaInvernadero', '_sem', '_prod'], sort=False):
+        if g['Variedad'].nunique() < 2:
+            continue
+        total = g['PlantasAsignadas'].sum()
+        por_var = g.groupby('Variedad')['PlantasAsignadas'].sum().sort_values(ascending=False, kind='stable')
+        mayor = por_var.index[0]
+        menores = [v for v, n in por_var.items() if v != mayor and total > 0 and n / total <= umbral]
+        if not menores:
+            continue
+        k = g[g['Variedad'] == mayor]['PlantasAsignadas'].idxmax()   # fila de la mayoritaria que recibe
+        densidad = t.at[k, 'PlantasAsignadas'] / t.at[k, 'OcupacionM2'] if t.at[k, 'OcupacionM2'] > 0 else 0
+        for idx in g.index[g['Variedad'].isin(menores)]:
+            r = t.loc[idx]
+            agregadas = round(r['OcupacionM2'] * densidad)
+            t.at[k, 'OcupacionM2'] = round(t.at[k, 'OcupacionM2'] + r['OcupacionM2'], 2)
+            t.at[k, 'PorcentajeOcupacionCama'] = round(t.at[k, 'PorcentajeOcupacionCama'] + r['PorcentajeOcupacionCama'], 3)
+            t.at[k, 'PlantasAsignadas'] = t.at[k, 'PlantasAsignadas'] + agregadas
+            quitar.append(idx)
+            detalle.append({
+                'Invernadero': r['Invernadero'], 'Cama': r['Cama'], 'idCamaInvernadero': cid,
+                'FechaSiembra': r['FechaSiembra'], 'PlantasCama': int(total), 'VariedadRetirada': r['Variedad'],
+                'SiembraUIDRetirada': r['SiembraUID'], 'ProgramacionSiembraIDRetirada': r['ProgramacionSiembraID'],
+                'PlantasRetiradas': int(r['PlantasAsignadas']),
+                'PorcentajeDeLaCama': round(r['PlantasAsignadas'] / total, 4) if total else None,
+                'VariedadQueCompleta': mayor, 'SiembraUIDQueCompleta': t.at[k, 'SiembraUID'],
+                'ProgramacionSiembraIDQueCompleta': t.at[k, 'ProgramacionSiembraID'], 'PlantasAgregadas': int(agregadas)})
+    t = t.drop(index=quitar).drop(columns=['_prod', '_sem']).reset_index(drop=True)
+    return t, pd.DataFrame(detalle, columns=COLS_AJUSTE_MINORITARIAS)
+
+
 def _llenado_continuo(m, tabla):
     """Revisa el llenado de cada invernadero en zigzag. Devuelve una fila por problema:
     - 'Semana fuera de orden': la cama se siembra en una semana anterior a la de una cama previa.
@@ -463,7 +513,7 @@ def _cumplimiento(m, tabla, capacidad, p):
     filas.append({'Restriccion': 'R7/R8', 'Descripcion': 'Racha de producto por cama y ciclos de descanso (RF-06/RF-07)',
                   'Cumple': 'EN EL MOTOR', 'Excepciones': 'N/A',
                   'Detalle': 'Se aplica al elegir camas: ciclos por producto de SM_RTS.ReglasBasicasDetalles '
-                             '(sin la tabla: valores PLACEHOLDER de Parametros)'})
+                             '(variedad sin regla: ERROR en la validacion)'})
     filas.extend(_cumplimiento_mezcla(m, tabla, p))
     g = m['grupos_dias_luz']
     ok = g == sorted(g, reverse=True)
@@ -522,6 +572,7 @@ def armar_resultados(ins, m, p):
     tabla_milp = pd.DataFrame(m['asignaciones_finales'], columns=COLS_ASIGNACION)
     alertas = _alertas_insuficiencia(m)
     tabla, alertas_reasig = _reasignar_por_bloque(tabla_milp, m)
+    tabla, ajuste_min = _ajustar_minoritarias(tabla, ins.get('umbral_minoritaria'), m)
 
     resumen_inv = tabla.groupby('Invernadero').agg(
         n_camas_usadas=('Cama', 'nunique'), plantas_totales=('PlantasAsignadas', 'sum'),
@@ -547,6 +598,9 @@ def armar_resultados(ins, m, p):
         'SiembrasConDeficit': len(alertas), 'AreaSinReasignar_m2': round(alertas_reasig['AreaSinReasignar'].sum(), 1),
         'ViolacionesCapacidad': len(capacidad), 'Invernaderos': len(m['invernaderos']),
         'Camas': len(m['InfoCamas_idx']), 'FuenteOrden': ins['FuenteOrden'],
+        'UmbralMinoritaria': ins.get('umbral_minoritaria'),
+        'PlantasRetiradasMinoritarias': int(ajuste_min['PlantasRetiradas'].sum()),
+        'PlantasAgregadasMayoritaria': int(ajuste_min['PlantasAgregadas'].sum()),
     }
     return {
         'resumen': resumen,
@@ -567,6 +621,7 @@ def armar_resultados(ins, m, p):
         'Dias_Entre_Siembras': _ordenar_por_frente(dias, m, ('CicloNuevo_Inicio',)),
         'Llenado_Continuo': _llenado_continuo(m, tabla),
         'Alertas_Reasignacion': alertas_reasig,
+        'Ajuste_Minoritarias': _ordenar_por_frente(ajuste_min, m, ('FechaSiembra',)),
     }
 
 

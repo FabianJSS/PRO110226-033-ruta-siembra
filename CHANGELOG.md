@@ -1,5 +1,26 @@
 # Historial de versiones
 
+## 2026-12-07 — Solo datos reales y ajuste de variedades minoritarias
+- **Sin datos sintéticos** (acuerdo con negocio, las 5 fincas-sector), salvo Días Luz:
+  - Días Luz (RF-14): solo en los grupos de crisantemos (POMPON, DISBUD; según el discovery), y ahí solo
+    para variedades con `Luz` en `SM_RTS.ReglasBasicasDetalles`. Se toma el parámetro dinámico `Dias Luz`;
+    un 0 cargado en una variedad que requiere luz se trata como sin dato; si la variedad no lo tiene en la
+    base (o solo en 0), sintético 15–19 fijo por variedad (misma semilla de antes), con
+    AVISO "Dias Luz sintetico" (confirmado por negocio). Diversificados y perennes no se agrupan por Días
+    Luz. Se quitó `fuente_dias_luz`.
+  - Ciclo Total y Densidad: solo el valor exacto de la variedad × semana × invernadero. Sin el dato, la
+    siembra no va a ese invernadero (AVISO "Invernaderos sin parametro exacto" y hoja Validacion_Parametros);
+    si ningún invernadero lo tiene, ERROR. Ya no se usan la mediana de otros invernaderos, otra semana, el
+    invernadero PROYECCION (perennes) ni la densidad del catálogo. `parametros_con_respaldo=True` los
+    vuelve a activar.
+  - Ciclos consecutivos / de descanso (RF-06/RF-07): siempre de `SM_RTS.ReglasBasicasDetalles` (0 = sin
+    límite). Se quitaron los valores 3 / 2; una variedad programada sin regla da ERROR.
+- **Variedades minoritarias en la cama** (CALAFATE cíclicos y CAMPO VERDE POMPON, llave de finca
+  `UmbralMinoritaria: 0.02`): después del motor, si una variedad queda con 2% o menos de las plantas de una
+  cama (misma semana de siembra), no se siembra ahí y la variedad mayoritaria completa ese espacio a su
+  densidad. Hoja `Ajuste_Minoritarias` y en el resumen `PlantasRetiradasMinoritarias` /
+  `PlantasAgregadasMayoritaria`. El MILP no cambia. Nueva prueba `tests/prueba_minoritarias.py`.
+
 ## 2026-12-02 — Reempaque respeta el alistamiento
 - El reempaque dentro del invernadero (`_reasignar_por_bloque`) comparaba la semana del descarte real con
   la semana de **siembra**. En perennes (5 semanas de alistamiento) podia alistar camas que aun tenian

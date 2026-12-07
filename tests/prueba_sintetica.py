@@ -81,6 +81,13 @@ def generar_raw(hoy):
         'Alistamiento': pd.DataFrame([{'Producto': 'POMPON', 'Estado': 1, 'Semanas': -1}]),
         'UbicacionInvernadero': pd.DataFrame(ubic_inv), 'Ubicacion': pd.DataFrame(ubic),
         'TipoProgramaVariedad': pd.DataFrame(tpv), 'VW_Semanas': pd.DataFrame(semanas),
+        # Reglas basicas: ciclos consecutivos / descanso por variedad (id 4 = 3 ciclos, id 3 = 2 de descanso)
+        'ReglasBasicasDetalles': pd.DataFrame([{'Id': k, 'ReglasBasicasID': 1, 'TipoProgramaVariedadID': idprod,
+                                                'TipoCamaID': 1, 'TipoInvernaderoID': 1, 'CiclosConsecutivosID': 4,
+                                                'CiclosDescansoID': 3, 'Luz': True, 'estado': True}
+                                               for k, (_, _, idprod) in enumerate(VARIEDADES, 1)]),
+        'CiclosConsecutivos': pd.DataFrame({'id': range(1, 8), 'Ciclo': range(0, 7), 'estado': True}),
+        'CiclosDescanso': pd.DataFrame({'id': range(1, 8), 'Ciclo': range(0, 7), 'estado': True}),
     }
 
 
@@ -100,10 +107,9 @@ def correr(raw, p):
     return insumos, reporte, {'salida': salida, 'hojas': hojas, 'modelo': modelo, 'detalle': detalle, 'problemas': problemas}
 
 
-def probar(fuente_dias_luz, hoy):
-    print(f"\n========== fuente_dias_luz = {fuente_dias_luz!r} ==========")
-    p = Parametros(fincas=[{'Finca': f, 'Sector': s} for f, s in FINCAS.items()], fecha_corte=hoy,
-                   fuente_dias_luz=fuente_dias_luz)
+def probar(hoy):
+    p = Parametros(fincas=[{'Finca': f, 'Sector': s, 'UmbralMinoritaria': 0.02} for f, s in FINCAS.items()],
+                   fecha_corte=hoy)
     p.fincas[0]['CamasSemanaPorFrente'] = {'A': 155, 'B': 85}
 
     # 1) Datos completos: debe correr de punta a punta
@@ -112,9 +118,10 @@ def probar(fuente_dias_luz, hoy):
     for fs, ins in insumos.items():
         assert ins['horizonte_semanas'] == 6, (fs, ins['horizonte_semanas'])
         assert len(ins['siembras_horizonte']) == 18 and len(ins['siembras_vencidas']) == 3
-        fuente = ins['parametros_resueltos']['FuenteDiasLuz']
-        esperado = 'Sintetico (sin fuente real)' if fuente_dias_luz == 'sintetico' else 'Exacto'
-        assert (fuente == esperado).all(), fuente.value_counts()
+        for col in ('FuenteCicloTotal', 'FuenteDensidad', 'FuenteDiasLuz'):
+            fuente = ins['parametros_resueltos'][col]
+            assert (fuente == 'Exacto').all(), fuente.value_counts()
+        assert ins['reglas']['TieneReglaCiclos'].all() and (ins['reglas']['CiclosConsecutivos'] == 3).all()
     res = pd.DataFrame([x['resumen'] for x in r['salida'].values()])
     print(res.to_string(index=False))
     assert (res['PlantasAsignadas'] > 0).all()
@@ -123,13 +130,15 @@ def probar(fuente_dias_luz, hoy):
     for fs, x in r['salida'].items():   # llenado continuo: sin semanas fuera de orden ni camas vacias en medio
         assert x['Llenado_Continuo'].empty, (fs, x['Llenado_Continuo'])
         assert 'Siembras_Real_Programado' in r['hojas']
+        tabla = x['tabla_asignacion']   # ajuste de minoritarias: ninguna variedad con 2% o menos de una cama
+        tabla = tabla.assign(_sem=tabla['FechaSiembra'].apply(resultados._lunes))
+        por_var = tabla.groupby(['idCamaInvernadero', '_sem', 'Variedad'])['PlantasAsignadas'].sum()
+        parte = por_var / por_var.groupby(level=[0, 1]).transform('sum')
+        assert not (parte <= 0.02).any(), parte[parte <= 0.02]
     print('Hojas:', r['hojas'])
 
-    # 2) Falta un parametro de una variedad en CAMPO VERDE: debe detenerse con ERROR
-    faltantes = [('Ciclo Total', 'Sin Ciclo Total')]
-    if fuente_dias_luz == 'parametros':
-        faltantes.append(('Dias Luz', 'Sin Dias Luz'))
-    for prm, validacion in faltantes:
+    # 2) Falta Ciclo Total o Densidad de una variedad en CAMPO VERDE: debe detenerse con ERROR (sin respaldo)
+    for prm, validacion in (('Ciclo Total', 'Sin Ciclo Total'), ('Densidad', 'Sin Densidad')):
         raw = generar_raw(hoy)
         pd_ = raw['ParametrosDinamicos']
         raw['ParametrosDinamicos'] = pd_[~((pd_['Finca'] == 'CAMPO VERDE') & (pd_['idTipoProgramaVariedad'] == 203) &
@@ -140,9 +149,61 @@ def probar(fuente_dias_luz, hoy):
         print('\nValidacion detuvo la corrida como se esperaba:')
         print(errores[['FincaSector', 'Validacion', 'Cantidad', 'Detalle']].to_string(index=False))
 
+    # 2b) Falta Dias Luz de una variedad que requiere luz: valor sintetico con AVISO (excepcion de negocio).
+    #     Variedad que no requiere luz (Luz = False en la regla): no se agrupa por Dias Luz.
+    raw = generar_raw(hoy)
+    pd_ = raw['ParametrosDinamicos']
+    raw['ParametrosDinamicos'] = pd_[~((pd_['Finca'] == 'CAMPO VERDE') & (pd_['idTipoProgramaVariedad'] == 203) &
+                                      (pd_['ParametroDinamico'] == 'Dias Luz'))]
+    rb = raw['ReglasBasicasDetalles']
+    rb.loc[rb['TipoProgramaVariedadID'] == 202, 'Luz'] = False
+    insumos, reporte, r = correr(raw, p)
+    assert r is not None, reporte[reporte['Nivel'] == 'ERROR']
+    vp = insumos['CAMPO VERDE - PRODUCCION']['parametros_resueltos']
+    fuente = vp.groupby('Variedad')['FuenteDiasLuz'].agg(set).to_dict()
+    assert fuente == {'ALMA': {'Exacto'}, 'BALSAS': {'Sintetico (no esta en la base)'},
+                      'SOLEADO': {'No aplica (la variedad no requiere luz)'}}, fuente
+    assert (vp.loc[vp['Variedad'] == 'SOLEADO', 'DiasLuz'] == 0).all()
+    assert vp.loc[vp['Variedad'] == 'BALSAS', 'DiasLuz'].between(15, 19).all()
+    aviso = reporte[reporte['Validacion'] == 'Dias Luz sintetico']
+    assert list(aviso['FincaSector']) == ['CAMPO VERDE - PRODUCCION'], aviso
+    print(aviso['Detalle'].iloc[0])
+
+    # 2c) Dias Luz cargado en 0 en una variedad que requiere luz: se trata como sin dato -> sintetico.
+    raw = generar_raw(hoy)
+    pd_ = raw['ParametrosDinamicos']
+    pd_.loc[(pd_['Finca'] == 'CAMPO VERDE') & (pd_['idTipoProgramaVariedad'] == 203) &
+            (pd_['ParametroDinamico'] == 'Dias Luz'), 'Valor'] = 0
+    insumos, reporte, r = correr(raw, p)
+    assert r is not None, reporte[reporte['Nivel'] == 'ERROR']
+    vp = insumos['CAMPO VERDE - PRODUCCION']['parametros_resueltos']
+    balsas = vp[vp['Variedad'] == 'BALSAS']
+    assert set(balsas['FuenteDiasLuz']) == {'Sintetico (no esta en la base)'}, set(balsas['FuenteDiasLuz'])
+    assert balsas['DiasLuz'].between(15, 19).all()
+
+    # 3) Falta el parametro en un solo invernadero: no se toma el de otro, la siembra no va ahi
+    raw = generar_raw(hoy)
+    pd_ = raw['ParametrosDinamicos']
+    raw['ParametrosDinamicos'] = pd_[~((pd_['Finca'] == 'CAMPO VERDE') & (pd_['idTipoProgramaVariedad'] == 203) &
+                                      (pd_['Invernadero'] == 3) & (pd_['ParametroDinamico'] == 'Densidad'))]
+    insumos, reporte, r = correr(raw, p)
+    assert r is not None, reporte[reporte['Nivel'] == 'ERROR']
+    vp = insumos['CAMPO VERDE - PRODUCCION']['parametros_resueltos']
+    sin = vp[vp['FuenteDensidad'] != 'Exacto']
+    assert len(sin) == 6 and (sin['FuenteDensidad'] == 'Sin dato').all() and (sin['Invernadero'] == '3').all(), sin
+    tabla = r['salida']['CAMPO VERDE - PRODUCCION']['tabla_asignacion']
+    assert tabla[(tabla['Variedad'] == 'BALSAS') & (tabla['Invernadero'].astype(str) == '3')].empty
+    print('\nSin Densidad exacta en el invernadero 3: BALSAS no va al 3 (sin respaldo de otro invernadero)')
+
+    # 4) Variedad sin regla de ciclos consecutivos / descanso: ERROR (no hay valor por defecto)
+    raw = generar_raw(hoy)
+    raw['ReglasBasicasDetalles'] = raw['ReglasBasicasDetalles'][raw['ReglasBasicasDetalles']['TipoProgramaVariedadID'] != 203]
+    _, reporte, r = correr(raw, p)
+    errores = reporte[reporte['Nivel'] == 'ERROR']
+    assert r is None and set(errores['Validacion']) == {'Sin ciclos consecutivos / descanso'}, errores
+    print(errores[['FincaSector', 'Validacion', 'Cantidad', 'Detalle']].to_string(index=False))
+
 
 if __name__ == '__main__':
-    hoy = date(2026, 11, 4)
-    for fuente in ('sintetico', 'parametros'):
-        probar(fuente, hoy)
+    probar(date(2026, 11, 4))
     print('\nPRUEBA OK')

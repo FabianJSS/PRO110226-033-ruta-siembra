@@ -32,16 +32,19 @@ salidas/                            Excel de cada corrida (no se versiona)
 5. Para escribir en el servidor, poner `ESCRIBIR_EN_SERVIDOR = True` (reemplaza todo el contenido de
    las tablas `ml_models` con las fincas de la corrida).
 
-Después de cambiar algo en `src/`, correr `python tests/prueba_sintetica.py` y `python tests/prueba_reempaque.py` para revisar que el
+Después de cambiar algo en `src/`, correr `python tests/prueba_sintetica.py`, `python tests/prueba_reempaque.py` y
+`python tests/prueba_minoritarias.py` para revisar que el
 proceso sigue funcionando.
 
 ## Supuestos pendientes de validar con negocio
 
-- Días Luz: no hay datos en la fuente. Por defecto `fuente_dias_luz='sintetico'` (15–19, fijo por
-  variedad). Con `fuente_dias_luz='parametros'` se toma el parámetro dinámico `Dias Luz` de
-  `pa_ConsultaParametroDinamicoModeloRutaSiembra`.
-- `RequiereLuz` = True para todas las variedades.
-- `CiclosConsecutivos` / `CiclosDescanso` = 3 / 2.
+- Desde 2026-12-07 no se usan datos sintéticos en Ciclo Total y Densidad (solo el valor exacto de la
+  variedad × semana × invernadero) ni en ciclos consecutivos / de descanso (`SM_RTS.ReglasBasicasDetalles`).
+  Lo que falte sale como ERROR en la validación.
+- Días Luz (RF-14): solo crisantemos y variedades con `Luz` en `ReglasBasicasDetalles`. Parámetro dinámico
+  `Dias Luz`; si no está en la base, sintético 15–19 fijo por variedad, con AVISO.
+- Siguen como PLACEHOLDER en las fincas sin `ReglasSMRTS`: `RequiereLuz` = True para los cíclicos,
+  tipo de invernadero `ALTO` y variedades no orilleras (`SOLEADO`).
 
 ## Versionamiento
 
