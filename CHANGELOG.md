@@ -1,5 +1,16 @@
 # Historial de versiones
 
+## 2026-12-08 — Una finca con ERROR no detiene las demás y PROYECCION en perennes
+- **Un ERROR ya no detiene todas las fincas:** la finca-sector con ERROR (y los demás grupos de la misma
+  finca-sector, porque comparten camas) no va al modelo y las demás corren normal
+  (`validaciones.fincas_a_omitir`). El notebook muestra los errores, guarda `salidas/Validacion_<fecha>.xlsx`
+  y dice qué fincas no corrieron. Nueva prueba `tests/prueba_omitir.py`.
+- **Perennes vuelven a usar el invernadero PROYECCION** (acuerdo con el usuario, CALAFATE y JARDINES perennes,
+  VALMAR): si el invernadero de producción no tiene Ciclo Total o Densidad exactos para la variedad × semana,
+  se toma el del invernadero PROYECCION de la misma finca (AVISO "Parametros de PROYECCION"). Cíclicos siguen
+  solo con el dato exacto. CALAFATE no tiene PROYECCION en la base: sus perennes siguen con ERROR hasta que se
+  carguen los parámetros.
+
 ## 2026-12-07 — Solo datos reales y ajuste de variedades minoritarias
 - **Sin datos sintéticos** (acuerdo con negocio, las 5 fincas-sector), salvo Días Luz:
   - Días Luz (RF-14): solo en los grupos de crisantemos (POMPON, DISBUD; según el discovery), y ahí solo
