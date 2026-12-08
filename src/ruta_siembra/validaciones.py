@@ -186,3 +186,15 @@ def validar_todas(insumos, p):
     errs = [e for e in errs if not e.empty]
     return (reporte, pd.concat(errs, ignore_index=True) if errs else pd.DataFrame(),
             pd.concat(vps, ignore_index=True) if vps else pd.DataFrame())
+
+
+def fincas_a_omitir(reporte, insumos):
+    """FincaSector que no deben ir al modelo: las que tienen ERROR y los demas grupos de la misma Finca + Sector.
+
+    Los grupos de una finca-sector (p. ej. JARDINES perennes -> diversificados -> crisantemos) comparten
+    camas: si un grupo no corre, sus camas quedarian libres para los siguientes, asi que se omiten todos.
+    Las demas fincas corren normal; el ERROR queda en el reporte para que se carguen los datos.
+    """
+    con_error = set(reporte.loc[reporte['Nivel'] == 'ERROR', 'FincaSector'])
+    llaves = {(insumos[fs]['Finca'], insumos[fs]['Sector']) for fs in con_error if fs in insumos}
+    return [fs for fs, ins in insumos.items() if fs in con_error or (ins['Finca'], ins['Sector']) in llaves]

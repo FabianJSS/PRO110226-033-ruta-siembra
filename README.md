@@ -39,8 +39,9 @@ proceso sigue funcionando.
 ## Supuestos pendientes de validar con negocio
 
 - Desde 2026-12-07 no se usan datos sintéticos en Ciclo Total y Densidad (solo el valor exacto de la
-  variedad × semana × invernadero) ni en ciclos consecutivos / de descanso (`SM_RTS.ReglasBasicasDetalles`).
-  Lo que falte sale como ERROR en la validación.
+  variedad × semana × invernadero; en perennes, si el invernadero no lo tiene, el del invernadero PROYECCION de la finca) ni en
+  ciclos consecutivos / de descanso (`SM_RTS.ReglasBasicasDetalles`). Lo que falte sale como ERROR en la
+  validación y esa finca-sector no corre; las demás sí.
 - Días Luz (RF-14): solo crisantemos y variedades con `Luz` en `ReglasBasicasDetalles`. Parámetro dinámico
   `Dias Luz`; si no está en la base, sintético 15–19 fijo por variedad, con AVISO.
 - Siguen como PLACEHOLDER en las fincas sin `ReglasSMRTS`: `RequiereLuz` = True para los cíclicos,

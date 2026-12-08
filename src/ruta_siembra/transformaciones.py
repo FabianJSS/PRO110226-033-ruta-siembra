@@ -333,8 +333,9 @@ def _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, p, 
                          dias_luz=None, usar_proyeccion=None, requiere_dias_luz=None):
     """Ciclo Total, Densidad y Dias Luz para cada variedad x semana x invernadero con orden.
 
-    Todos salen de los parametros dinamicos. Por defecto solo el dato exacto (1.); sin el, 'Sin dato' y la
-    siembra no va a ese invernadero. Con p.parametros_con_respaldo, jerarquia de respaldos (se usa la
+    Todos salen de los parametros dinamicos. Por defecto solo el dato exacto (1.); en perennes, si el invernadero
+    no lo tiene, el del invernadero PROYECCION de la finca (6., acuerdo con el usuario); sin el, 'Sin dato' y la siembra no va a ese
+    invernadero. Con p.parametros_con_respaldo, jerarquia de respaldos (se usa la
     primera con dato y queda anotada en Fuente...):
     1. Exacto  2. Misma semana, otro invernadero (mediana)  3. Mismo invernadero, otra semana
     4. Otro invernadero, otra semana  5. Invernadero de la finca sin orden (provisional)
@@ -373,11 +374,29 @@ def _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, p, 
                 mejor = (dist, valor)
         return mejor
 
+    def de_proyeccion(id_prod, semana, prm):
+        # Invernadero PROYECCION; ahi los parametros vienen con el ID de proyeccion de la variedad.
+        for id_p in proy_por_prod.get(id_prod, []) + [id_prod]:
+            rs = rangos.get((id_p, INVERNADERO_PROYECCION, prm), [])
+            v = en_semana(rs, semana)
+            if v is not None:
+                return v, FUENTE_PROYECCION, f'ID {id_p}, misma semana'
+            cerca = mas_cercano(rs, semana)
+            if cerca:
+                return cerca[1], FUENTE_PROYECCION, f'ID {id_p}, a {cerca[0]} semanas'
+        return None
+
     def resolver(id_prod, semana, inv, prm):
         exacto = en_semana(rangos.get((id_prod, inv, prm), []), semana)
         if exacto is not None:
             return exacto, 'Exacto', ''
         if not p.parametros_con_respaldo:
+            # Perennes: si este invernadero de produccion no tiene el dato, se toma el de PROYECCION de la finca
+            # (acuerdo con el usuario), aunque otros invernaderos si lo tengan. Ciclicos: solo el exacto.
+            if tipo != TIPO_CICLICO:
+                proy = de_proyeccion(id_prod, semana, prm)
+                if proy:
+                    return proy
             return None, 'Sin dato', ''
         misma = [v for otro in invernaderos_finca if otro != inv
                  for v in [en_semana(rangos.get((id_prod, otro, prm), []), semana)] if v is not None]
@@ -407,14 +426,9 @@ def _resolver_parametros(combinaciones, pdyn, invernaderos_finca, crosswalk, p, 
         # 6. Sin parametros de produccion: invernadero PROYECCION (perennes, acuerdo con el usuario; y
         #    fincas 'Provisional'). Ahi los parametros vienen con el ID de proyeccion de la variedad.
         if usar_proyeccion:
-            for id_p in proy_por_prod.get(id_prod, []) + [id_prod]:
-                rs = rangos.get((id_p, INVERNADERO_PROYECCION, prm), [])
-                v = en_semana(rs, semana)
-                if v is not None:
-                    return v, FUENTE_PROYECCION, f'ID {id_p}, misma semana'
-                cerca = mas_cercano(rs, semana)
-                if cerca:
-                    return cerca[1], FUENTE_PROYECCION, f'ID {id_p}, a {cerca[0]} semanas'
+            proy = de_proyeccion(id_prod, semana, prm)
+            if proy:
+                return proy
         if prm == 'Densidad' and id_prod in densidad_catalogo:
             return float(densidad_catalogo[id_prod]), 'Catalogo de variedades', 'VW_TipoProgramaVariedad'
         return None, 'Sin dato', ''
